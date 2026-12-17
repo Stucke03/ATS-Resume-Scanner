@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ATS Resume Scanner — Free Client-Side Resume &amp; Job Match Audit</title>
+  <meta
+    name="description"
+    content="Free, 100% private client-side ATS resume scanner. Upload PDF, DOCX, or paste text against any job posting to audit hard-skill keywords, synonym matches, ATS parseability, quantified impact, and platform compatibility."
+  />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+  <script defer src="./vendor/mammoth.browser.min.js"></script>
+  <script type="module" src="./js/app.js"></script>
+</head>
+<body>
+  <!-- Top Header -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#top" class="brand" id="brandHomeLink">
+        <img src="./favicon.svg" alt="" class="brand-mark" width="32" height="32" />
+        <span class="brand-name">ATS Resume Scanner</span>
+        <span class="brand-sub">Zero-Cost Client-Side Audit</span>
+      </a>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-secondary" id="openHistoryBtn" aria-haspopup="dialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+            <path d="M3 3v5h5" />
+            <path d="M12 7v5l4 2" />
+          </svg>
+          <span>Scan History</span>
+          <span class="badge-count tabular" id="historyCountBadge">0</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <!-- Editorial Hero & Sample Preset Loader -->
+    <section class="hero" aria-labelledby="pageMainHeading">
+      <div class="hero-copy">
+        <h1 id="pageMainHeading">Audit your resume against any job posting before the ATS does.</h1>
+        <p class="hero-lead">
+          Inspect hard-skill &amp; synonym coverage, binary PDF/DOCX parseability hazards, section &amp; tenure math, and bullet quantification—processed 100% locally in your browser at zero cost.
+        </p>
+      </div>
+
+      <div class="preset-bar">
+        <label for="presetSelect" class="preset-label">Instant Sample Benchmark</label>
+        <div class="preset-controls">
+          <select id="presetSelect" class="select-input" aria-label="Choose a sample resume and job posting"></select>
+          <button type="button" class="btn btn-secondary" id="loadPresetBtn">Load &amp; Scan</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Status / Error Notification Banner -->
+    <div id="statusBanner" class="status-banner" role="alert" hidden></div>
+
+    <!-- Dual Document Submission Workbench -->
+    <section class="intake-section" aria-label="Resume and Job Posting Submission">
+      <div class="intake-grid">
+        <!-- Left Pane: Resume -->
+        <div class="intake-pane">
+          <div class="pane-header">
+            <div class="pane-title-group">
+              <span class="pane-step">01</span>
+              <h2 class="pane-title">Your Resume</h2>
+            </div>
+            <span class="pane-meta tabular" id="resumeWordMeta">0 words</span>
+          </div>
+
+          <label for="resumeFileInput" class="dropzone" id="resumeDropzone">
+            <span class="dropzone-info">
+              <svg class="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" y1="3" x2="12" y2="15" />
+              </svg>
+              <span class="dropzone-text"><strong>Upload Resume</strong> or drag &amp; drop file</span>
+            </span>
+            <span class="dropzone-formats">PDF · DOCX · TXT</span>
+            <input
+              type="file"
+              id="resumeFileInput"
+              accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+              hidden
+            />
+          </label>
+
+          <div id="resumeFilePill" class="file-pill" hidden>
+            <span class="file-pill-name" id="resumeFilePillName"></span>
+            <button type="button" class="file-pill-clear" id="clearResumeFileBtn" aria-label="Detach uploaded resume file">
+              Clear file
+            </button>
+          </div>
+
+          <textarea
+            id="resumeTextarea"
+            class="doc-textarea"
+            placeholder="Paste your full resume text here, or upload a .pdf / .docx / .txt file above to inspect layout parseability..."
+            aria-label="Resume text content"
+          ></textarea>
+        </div>
+
+        <!-- Right Pane: Job Posting -->
+        <div class="intake-pane">
+          <div class="pane-header">
+            <div class="pane-title-group">
+              <span class="pane-step">02</span>
+              <h2 class="pane-title">Target Job Posting</h2>
+            </div>
+            <span class="pane-meta tabular" id="jdWordMeta">0 words</span>
+          </div>
+
+          <label for="jdFileInput" class="dropzone" id="jdDropzone">
+            <span class="dropzone-info">
+              <svg class="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <polyline points="14 2 14 8 20 8" />
+                <line x1="12" y1="18" x2="12" y2="12" />
+                <line x1="9" y1="15" x2="15" y2="15" />
+              </svg>
+              <span class="dropzone-text"><strong>Import Job Description</strong> or drop file</span>
+            </span>
+            <span class="dropzone-formats">TXT · PDF · DOCX</span>
+            <input
+              type="file"
+              id="jdFileInput"
+              accept=".txt,.md,.pdf,.docx,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              hidden
+            />
+          </label>
+
+          <div id="jdFilePill" class="file-pill" hidden>
+            <span class="file-pill-name" id="jdFilePillName"></span>
+            <button type="button" class="file-pill-clear" id="clearJdFileBtn" aria-label="Detach uploaded job posting file">
+              Clear file
+            </button>
+          </div>
+
+          <textarea
+            id="jdTextarea"
+            class="doc-textarea"
+            placeholder="Paste the complete job description—including responsibilities, required qualifications, and preferred skills..."
+            aria-label="Job posting text content"
+          ></textarea>
+        </div>
+      </div>
+
+      <div class="intake-footer">
+        <div class="privacy-note">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+          <span>100% browser-executed. Your resume never leaves your device—no servers, paywalls, or signup walls.</span>
+        </div>
+
+        <div class="intake-actions">
+          <button type="button" class="btn btn-ghost" id="resetAllBtn">Clear All</button>
+          <button type="button" class="btn btn-primary btn-primary-lg" id="analyzeBtn">
+            Calculate ATS Score
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         Results & Live Tailoring Workspace
+         ===================================================================== -->
+    <section id="resultsWorkspace" class="results-workspace" aria-label="ATS Scan Results" hidden>
+      <!-- Mode Switcher & Export Bar -->
+      <div class="workspace-toolbar">
+        <div class="mode-tabs" role="tablist" aria-label="Result views">
+          <button
+            type="button"
+            role="tab"
+            id="tabAuditReport"
+            class="mode-tab is-active"
+            aria-selected="true"
+            aria-controls="auditReportView"
+          >
+            Full ATS Audit Report
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="tabLiveEditor"
+            class="mode-tab"
+            aria-selected="false"
+            aria-controls="liveEditorView"
+          >
+            Live Resume Tailoring Editor
+          </button>
+        </div>
+
+        <div class="export-actions">
+          <button type="button" class="btn btn-secondary" id="saveSnapshotBtn">Save to History</button>
+          <button type="button" class="btn btn-secondary" id="exportJsonBtn">Export JSON</button>
+          <button type="button" class="btn btn-secondary" id="printReportBtn">Print / Save PDF Report</button>
+        </div>
+      </div>
+
+      <!-- VIEW 1: FULL ATS AUDIT REPORT -->
+      <div id="auditReportView" role="tabpanel" aria-labelledby="tabAuditReport">
+        <!-- Executive Score Dial + 5-Pillar Breakdown + ATS Vendor Compatibility -->
+        <article class="score-sheet">
+          <div class="score-overview-grid">
+            <div class="dial-column">
+              <div class="gauge-wrap" aria-hidden="true">
+                <svg class="gauge-svg" viewBox="0 0 140 140">
+                  <circle class="gauge-track" cx="70" cy="70" r="58" />
+                  <circle
+                    id="scoreGaugeArc"
+                    class="gauge-progress"
+                    cx="70"
+                    cy="70"
+                    r="58"
+                    stroke-dasharray="364.42"
+                    stroke-dashoffset="364.42"
+                  />
+                </svg>
+                <div class="gauge-center">
+                  <span class="gauge-number tabular" id="overallScoreValue">0%</span>
+                  <span class="gauge-caption">ATS Match</span>
+                </div>
+              </div>
+
+              <span id="verdictBadge" class="verdict-chip band-competitive">Evaluating</span>
+              <p id="verdictSummaryText" class="verdict-summary"></p>
+              <div id="baselineDeltaBadge" class="delta-indicator tabular" hidden></div>
+            </div>
+
+            <div class="pillars-column">
+              <div class="target-header">
+                <h2 class="target-role-title" id="detectedRoleHeading">Target Role</h2>
+                <span class="scan-meta-line tabular" id="scanDiagnosticMeta"></span>
+              </div>
+
+              <div class="pillar-list" id="pillarBreakdownList"></div>
+            </div>
+          </div>
+
+          <!-- Simulated ATS Platform Compatibility -->
+          <div class="platform-strip" id="platformCompatibilityStrip"></div>
+        </article>
+
+        <div class="audit-sections">
+          <!-- 1. Highest-ROI Action Plan -->
+          <section class="audit-panel" aria-labelledby="headingActionPlan">
+            <div class="panel-head">
+              <div>
+                <h2 id="headingActionPlan">Prioritized Score Boosters</h2>
+                <p class="panel-sub">Highest-impact adjustments ranked by estimated ATS score lift.</p>
+              </div>
+              <button type="button" class="btn btn-secondary" id="jumpToLiveEditorBtn">
+                Fix in Live Editor →
+              </button>
+            </div>
+            <ul class="action-list" id="recommendationsList"></ul>
+          </section>
+
+          <!-- 2. Hard & Soft Keyword Comparison Matrix -->
+          <section class="audit-panel" aria-labelledby="headingKeywordMatrix">
+            <div class="panel-head">
+              <div>
+                <h2 id="headingKeywordMatrix">Keyword &amp; Synonym Coverage Matrix</h2>
+                <p class="panel-sub" id="keywordSummarySub"></p>
+              </div>
+              <div class="filter-group" id="keywordFilterGroup" role="group" aria-label="Filter keywords">
+                <button type="button" class="filter-btn is-active" data-filter="all" id="kwFilterAll">All</button>
+                <button type="button" class="filter-btn" data-filter="missing-req" id="kwFilterMissingReq">Missing Required</button>
+                <button type="button" class="filter-btn" data-filter="synonym" id="kwFilterSynonym">Synonym Only</button>
+                <button type="button" class="filter-btn" data-filter="matched" id="kwFilterMatched">Matched</button>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="keyword-table">
+                <thead>
+                  <tr>
+                    <th>Skill / Keyword</th>
+                    <th>Priority</th>
+                    <th>Status</th>
+                    <th>JD × Resume</th>
+                    <th>Placement</th>
+                    <th>Job Posting Context</th>
+                  </tr>
+                </thead>
+                <tbody id="keywordTableBody"></tbody>
+              </table>
+            </div>
+
+            <div class="soft-skills-footer" id="softSkillsFooter"></div>
+          </section>
+
+          <!-- 3. Parseability Checks + Role & Qualification Gates -->
+          <div class="dual-panels">
+            <section class="audit-panel" aria-labelledby="headingParseability">
+              <div class="panel-head">
+                <div>
+                  <h2 id="headingParseability">ATS Parseability &amp; Structure</h2>
+                  <p class="panel-sub">File geometry, contact extraction, section headers, and chronology.</p>
+                </div>
+              </div>
+              <ul class="check-list" id="parseabilityChecksList"></ul>
+            </section>
+
+            <section class="audit-panel" aria-labelledby="headingQualifications">
+              <div class="panel-head">
+                <div>
+                  <h2 id="headingQualifications">Role, Tenure &amp; Qualification Gates</h2>
+                  <p class="panel-sub">Knockout screening alignment extracted from the job description.</p>
+                </div>
+              </div>
+              <div class="qual-list" id="qualificationsList"></div>
+            </section>
+          </div>
+
+          <!-- 4. Measurable Impact & Bullet Mechanics -->
+          <section class="audit-panel" aria-labelledby="headingImpactAudit">
+            <div class="panel-head">
+              <div>
+                <h2 id="headingImpactAudit">Measurable Impact &amp; Recruiter Readability</h2>
+                <p class="panel-sub">Quantified outcomes, action verb strength, and buzzword/pronoun hygiene.</p>
+              </div>
+            </div>
+
+            <div class="impact-metrics-row" id="impactStatsRow"></div>
+            <div class="bullet-review-list" id="bulletIssuesContainer"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- VIEW 2: LIVE SIDE-BY-SIDE RESUME TAILORING EDITOR -->
+      <div id="liveEditorView" class="live-editor-view" role="tabpanel" aria-labelledby="tabLiveEditor" hidden>
+        <div class="workbench-grid">
+          <div class="editor-sheet">
+            <div class="editor-toolbar">
+              <div>
+                <strong>Live Resume Draft</strong>
+                <span class="pane-meta tabular" id="liveEditorWordMeta"> · 0 words</span>
+              </div>
+              <div class="export-actions">
+                <button type="button" class="btn btn-ghost" id="revertResumeDraftBtn">Reset to Baseline</button>
+                <button type="button" class="btn btn-secondary" id="copyTailoredResumeBtn">Copy Tailored Text</button>
+                <button type="button" class="btn btn-secondary" id="downloadTailoredTxtBtn">Download .txt</button>
+              </div>
+            </div>
+            <textarea
+              id="liveResumeEditorTextarea"
+              class="editor-textarea"
+              aria-label="Live resume tailoring editor"
+              spellcheck="true"
+            ></textarea>
+          </div>
+
+          <aside class="inspector-rail" aria-label="Live ATS Score Inspector">
+            <div class="inspector-score-bar">
+              <div>
+                <div style="font-size: 0.75rem; opacity: 0.8; font-family: var(--font-mono); text-transform: uppercase;">
+                  Live ATS Score
+                </div>
+                <div class="inspector-score-num tabular" id="liveScoreValue">0%</div>
+              </div>
+              <div class="inspector-delta tabular" id="liveDeltaValue">Baseline</div>
+            </div>
+
+            <div class="inspector-block">
+              <h3>Missing Required Skills (Click to Copy)</h3>
+              <div class="chip-cloud" id="liveMissingReqChips"></div>
+            </div>
+
+            <div class="inspector-block">
+              <h3>Synonym-Only &amp; Bonus Keywords</h3>
+              <div class="chip-cloud" id="liveSecondaryChips"></div>
+            </div>
+
+            <div class="inspector-block">
+              <h3>Live Bullet &amp; Hygiene Checklist</h3>
+              <div id="liveHygieneSummary" style="font-size: 0.81rem; color: var(--ink-secondary); display: grid; gap: 0.35rem;"></div>
+            </div>
+
+            <div class="inspector-block">
+              <details class="jd-peek-details">
+                <summary>View Target Job Posting Reference</summary>
+                <div class="jd-peek-box" id="liveJdReferenceBox"></div>
+              </details>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Slide-Over Local Scan History Drawer -->
+  <div id="historyDrawer" class="history-drawer" role="dialog" aria-modal="true" aria-labelledby="historyDrawerTitle" hidden>
+    <div class="history-panel">
+      <div class="history-head">
+        <h2 id="historyDrawerTitle">Saved Scan History</h2>
+        <button type="button" class="btn btn-ghost" id="closeHistoryBtn" aria-label="Close scan history">Close ✕</button>
+      </div>
+      <div class="history-body" id="historyListContainer"></div>
+      <div class="history-foot">
+        <span style="font-size: 0.76rem; color: var(--ink-muted);">Stored locally in your browser</span>
+        <button type="button" class="btn btn-ghost" id="clearHistoryBtn">Clear All History</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toastNotice" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>ATS Resume Scanner · Free, deterministic client-side resume &amp; job posting diagnostic workbench.</span>
+      <span>Supports PDF, DOCX &amp; TXT · Zero data collection.</span>
+    </div>
+  </footer>
+</body>
+</html>
