@@ -1,15 +1,27 @@
 /**
  * ATS Resume Scanner — Interactive UI Controller
- * Connects file parsing, 5-pillar ATS evaluation, live resume tailoring workbench,
- * localStorage scan history, and JSON / Printable PDF audit exports.
+ * Connects file parsing, 5-pillar ATS evaluation, interactive vendor breakdowns,
+ * "What the ATS Sees" structured parser preview, synchronized inline-highlighted
+ * Live Tailoring Editor, auto-saved local draft recovery, and ATS-safe DOCX/PDF exports.
  */
 
 import { parseUploadedDocument } from './file-parser.js';
-import { evaluateAtsMatch } from './ats-engine.js';
+import { evaluateAtsMatch, buildTermRegex } from './ats-engine.js';
+import { CLICHE_BUZZWORDS } from './taxonomy.js';
 import { SAMPLE_PRESETS } from './presets.js';
+import {
+  renderFormattedResumeHtml,
+  generateAtsSafeDocxBlob,
+  parseTailoredResumeToDocument
+} from './resume-exporter.js';
 
 const HISTORY_STORAGE_KEY = 'ats_resume_scanner_history_v1';
+const DRAFT_STORAGE_KEY = 'ats_resume_scanner_active_draft_v1';
+const THEME_STORAGE_KEY = 'ats_resume_scanner_theme_v1';
 const GAUGE_CIRCUMFERENCE = 2 * Math.PI * 58; // r = 58 -> 364.4247
+
+const PASSIVE_LINE_HIGHLIGHT_RX =
+  /^(\s*(?:[-•*▪‣◦▸▹►–—]|\d+\.)\s+)((?:responsible for|duties included|helped(?:\s+(?:with|to))?|worked on|assisted(?:\s+(?:with|in))?|tasked with|participated in|involved in|was responsible|handled|tried to|exposure to|familiar with)\b)/gim;
 
 const state = {
   resumeFileMeta: null,
@@ -20,14 +32,39 @@ const state = {
   baselineSecondaryKeywords: [],
   currentReport: null,
   keywordFilter: 'all',
-  activeView: 'report'
+  keywordCategory: 'all',
+  keywordSearch: '',
+  activeView: 'report', // 'report' | 'ats-preview' | 'editor'
+  selectedPlatformId: null,
+  intakeCollapsed: false,
+  editorHighlightsOn: true,
+  chipClickMode: 'insert', // 'insert' | 'copy'
+  lastEditorCursor: null,
+  exportCompact: false
 };
 
 // DOM References
 const els = {
+  themeToggleBtn: document.getElementById('themeToggleBtn'),
+  themeToggleLabel: document.getElementById('themeToggleLabel'),
+
   presetSelect: document.getElementById('presetSelect'),
   loadPresetBtn: document.getElementById('loadPresetBtn'),
   statusBanner: document.getElementById('statusBanner'),
+
+  draftRecoveryBanner: document.getElementById('draftRecoveryBanner'),
+  draftRecoveryText: document.getElementById('draftRecoveryText'),
+  discardRecoveredDraftBtn: document.getElementById('discardRecoveredDraftBtn'),
+  dismissDraftBannerBtn: document.getElementById('dismissDraftBannerBtn'),
+
+  intakeSection: document.getElementById('intakeSection'),
+  intakeCollapsedBar: document.getElementById('intakeCollapsedBar'),
+  collapsedResumeSummary: document.getElementById('collapsedResumeSummary'),
+  collapsedJdSummary: document.getElementById('collapsedJdSummary'),
+  expandIntakeBtn: document.getElementById('expandIntakeBtn'),
+  intakeExpandedBody: document.getElementById('intakeExpandedBody'),
+  intakeCollapseHeader: document.getElementById('intakeCollapseHeader'),
+  collapseIntakeBtn: document.getElementById('collapseIntakeBtn'),
 
   resumeDropzone: document.getElementById('resumeDropzone'),
   resumeFileInput: document.getElementById('resumeFileInput'),
@@ -50,14 +87,20 @@ const els = {
 
   resultsWorkspace: document.getElementById('resultsWorkspace'),
   tabAuditReport: document.getElementById('tabAuditReport'),
+  tabAtsPreview: document.getElementById('tabAtsPreview'),
   tabLiveEditor: document.getElementById('tabLiveEditor'),
+  tabLiveScoreBadge: document.getElementById('tabLiveScoreBadge'),
+
   auditReportView: document.getElementById('auditReportView'),
+  atsPreviewView: document.getElementById('atsPreviewView'),
   liveEditorView: document.getElementById('liveEditorView'),
   jumpToLiveEditorBtn: document.getElementById('jumpToLiveEditorBtn'),
+  jumpToAtsPreviewBtn: document.getElementById('jumpToAtsPreviewBtn'),
 
   saveSnapshotBtn: document.getElementById('saveSnapshotBtn'),
   exportJsonBtn: document.getElementById('exportJsonBtn'),
   printReportBtn: document.getElementById('printReportBtn'),
+  openResumeExportModalBtn: document.getElementById('openResumeExportModalBtn'),
 
   scoreGaugeArc: document.getElementById('scoreGaugeArc'),
   overallScoreValue: document.getElementById('overallScoreValue'),
@@ -68,10 +111,13 @@ const els = {
   scanDiagnosticMeta: document.getElementById('scanDiagnosticMeta'),
   pillarBreakdownList: document.getElementById('pillarBreakdownList'),
   platformCompatibilityStrip: document.getElementById('platformCompatibilityStrip'),
+  platformBreakdownPanel: document.getElementById('platformBreakdownPanel'),
 
   recommendationsList: document.getElementById('recommendationsList'),
   keywordSummarySub: document.getElementById('keywordSummarySub'),
   keywordFilterGroup: document.getElementById('keywordFilterGroup'),
+  keywordSearchInput: document.getElementById('keywordSearchInput'),
+  keywordCategorySelect: document.getElementById('keywordCategorySelect'),
   keywordTableBody: document.getElementById('keywordTableBody'),
   softSkillsFooter: document.getElementById('softSkillsFooter'),
   parseabilityChecksList: document.getElementById('parseabilityChecksList'),
@@ -79,18 +125,46 @@ const els = {
   impactStatsRow: document.getElementById('impactStatsRow'),
   bulletIssuesContainer: document.getElementById('bulletIssuesContainer'),
 
+  // VIEW 2: What the ATS Sees
+  atsIdentityCard: document.getElementById('atsIdentityCard'),
+  atsSectionMappingGrid: document.getElementById('atsSectionMappingGrid'),
+  atsTotalTenureBadge: document.getElementById('atsTotalTenureBadge'),
+  atsChronologyAlerts: document.getElementById('atsChronologyAlerts'),
+  atsWorkTimelineList: document.getElementById('atsWorkTimelineList'),
+  atsEducationCertsContainer: document.getElementById('atsEducationCertsContainer'),
+  atsSkillsInventoryContainer: document.getElementById('atsSkillsInventoryContainer'),
+  atsRawStreamBox: document.getElementById('atsRawStreamBox'),
+
+  // VIEW 3: Live Tailoring Editor
+  toggleEditorHighlightsBtn: document.getElementById('toggleEditorHighlightsBtn'),
+  editorHighlightLegend: document.getElementById('editorHighlightLegend'),
+  editorHighlightBackdrop: document.getElementById('editorHighlightBackdrop'),
   liveResumeEditorTextarea: document.getElementById('liveResumeEditorTextarea'),
   liveEditorWordMeta: document.getElementById('liveEditorWordMeta'),
   revertResumeDraftBtn: document.getElementById('revertResumeDraftBtn'),
   copyTailoredResumeBtn: document.getElementById('copyTailoredResumeBtn'),
-  downloadTailoredTxtBtn: document.getElementById('downloadTailoredTxtBtn'),
+  editorPreviewPdfResumeBtn: document.getElementById('editorPreviewPdfResumeBtn'),
+  editorDownloadDocxBtn: document.getElementById('editorDownloadDocxBtn'),
   liveScoreValue: document.getElementById('liveScoreValue'),
   liveDeltaValue: document.getElementById('liveDeltaValue'),
+  chipActionModeBtn: document.getElementById('chipActionModeBtn'),
   liveMissingReqChips: document.getElementById('liveMissingReqChips'),
   liveSecondaryChips: document.getElementById('liveSecondaryChips'),
   liveHygieneSummary: document.getElementById('liveHygieneSummary'),
   liveJdReferenceBox: document.getElementById('liveJdReferenceBox'),
 
+  // Resume Export & Preview Modal
+  resumeExportModal: document.getElementById('resumeExportModal'),
+  closeResumeExportModalBtn: document.getElementById('closeResumeExportModalBtn'),
+  densityStandardBtn: document.getElementById('densityStandardBtn'),
+  densityCompactBtn: document.getElementById('densityCompactBtn'),
+  modalDownloadTxtBtn: document.getElementById('modalDownloadTxtBtn'),
+  modalPrintPdfResumeBtn: document.getElementById('modalPrintPdfResumeBtn'),
+  modalDownloadDocxBtn: document.getElementById('modalDownloadDocxBtn'),
+  resumePreviewViewport: document.getElementById('resumePreviewViewport'),
+  printableResumeMount: document.getElementById('printableResumeMount'),
+
+  // History Drawer
   openHistoryBtn: document.getElementById('openHistoryBtn'),
   closeHistoryBtn: document.getElementById('closeHistoryBtn'),
   clearHistoryBtn: document.getElementById('clearHistoryBtn'),
@@ -121,10 +195,10 @@ function scoreToneClass(score) {
   return 'tone-fail';
 }
 
-function scoreColorHex(score) {
-  if (score >= 75) return 'hsl(158, 56%, 34%)';
-  if (score >= 52) return 'hsl(35, 84%, 43%)';
-  return 'hsl(8, 65%, 48%)';
+function scoreColorCss(score) {
+  if (score >= 75) return 'var(--pass-bar)';
+  if (score >= 52) return 'var(--warn-bar)';
+  return 'var(--fail-bar)';
 }
 
 let toastTimer = null;
@@ -158,6 +232,353 @@ function updateWordCounters() {
 }
 
 /* ==========================================================================
+   Theme Management (Light / Dark)
+   ========================================================================== */
+function syncThemeUi() {
+  const current = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  els.themeToggleLabel.textContent = current === 'dark' ? 'Light' : 'Dark';
+  els.themeToggleBtn.setAttribute('aria-pressed', String(current === 'dark'));
+}
+
+function toggleColorTheme() {
+  const current = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  const next = current === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, next);
+  } catch {
+    // Ignore private-browsing storage errors
+  }
+  syncThemeUi();
+}
+
+/* ==========================================================================
+   Collapsible Intake Bar Management
+   ========================================================================== */
+function updateCollapsedSummaryText() {
+  const resWords = countWords(els.resumeTextarea.value);
+  const jdWords = countWords(els.jdTextarea.value);
+  const resName = state.resumeFileMeta ? state.resumeFileMeta.fileName : 'Plain Text Resume';
+  const roleTitle = (state.currentReport && state.currentReport.targetTitle) || 'Job Description';
+
+  els.collapsedResumeSummary.textContent = `${resName} (${resWords} words)`;
+  els.collapsedJdSummary.textContent = `${roleTitle} (${jdWords} words)`;
+}
+
+function setIntakeCollapsed(collapsed) {
+  state.intakeCollapsed = Boolean(collapsed);
+  updateCollapsedSummaryText();
+
+  els.intakeCollapsedBar.hidden = !state.intakeCollapsed;
+  els.intakeExpandedBody.hidden = state.intakeCollapsed;
+  els.expandIntakeBtn.setAttribute('aria-expanded', String(!state.intakeCollapsed));
+
+  // Show "Collapse Inputs ↑" strip whenever expanded while a scan report already exists
+  els.intakeCollapseHeader.hidden = state.intakeCollapsed || !state.currentReport;
+}
+
+/* ==========================================================================
+   Automatic Local Session Draft Persistence
+   ========================================================================== */
+let draftSaveTimer = null;
+function scheduleDraftSave() {
+  if (draftSaveTimer) clearTimeout(draftSaveTimer);
+  draftSaveTimer = setTimeout(() => {
+    try {
+      const resumeText = els.resumeTextarea.value;
+      const jdText = els.jdTextarea.value;
+      if (!resumeText.trim() && !jdText.trim()) {
+        localStorage.removeItem(DRAFT_STORAGE_KEY);
+        return;
+      }
+      const payload = {
+        resumeText,
+        jdText,
+        baselineResumeText: state.baselineResumeText || resumeText.trim(),
+        baselineScore: state.baselineScore,
+        hadScan: Boolean(state.currentReport),
+        updatedAt: new Date().toISOString()
+      };
+      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore quota exceeded
+    }
+  }, 360);
+}
+
+function clearSavedDraft() {
+  try {
+    localStorage.removeItem(DRAFT_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+function tryRestoreSavedDraft() {
+  try {
+    const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (!saved || (!saved.resumeText && !saved.jdText)) return;
+
+    els.resumeTextarea.value = saved.resumeText || '';
+    els.jdTextarea.value = saved.jdText || '';
+    updateWordCounters();
+
+    if (saved.hadScan && (saved.resumeText || '').trim().length >= 30 && (saved.jdText || '').trim().length >= 40) {
+      const baselineRes = (saved.baselineResumeText || saved.resumeText).trim();
+      const baseReport = evaluateAtsMatch(baselineRes, saved.jdText.trim(), null);
+
+      state.baselineResumeText = baselineRes;
+      state.baselineScore = typeof saved.baselineScore === 'number' ? saved.baselineScore : baseReport.overallScore;
+      state.baselineMissingRequired = baseReport.keywords.missingRequired.map((k) => k.canonical);
+      state.baselineSecondaryKeywords = [
+        ...baseReport.keywords.synonymOnly.map((k) => ({
+          canonical: k.canonical,
+          targetPhrase: k.jdFormsUsed[0] || k.canonical
+        })),
+        ...baseReport.keywords.missingPreferred.map((k) => ({
+          canonical: k.canonical,
+          targetPhrase: k.jdFormsUsed[0] || k.canonical
+        }))
+      ];
+
+      const liveText = saved.resumeText.trim();
+      const activeReport =
+        liveText === baselineRes ? baseReport : evaluateAtsMatch(liveText, saved.jdText.trim(), null);
+
+      state.currentReport = activeReport;
+      els.liveResumeEditorTextarea.value = saved.resumeText;
+      els.resultsWorkspace.hidden = false;
+
+      syncCategoryDropdown(activeReport);
+      renderAuditReport(activeReport);
+      renderAtsPreview(activeReport);
+      renderLiveInspector(activeReport);
+      setIntakeCollapsed(true);
+    }
+
+    els.draftRecoveryBanner.hidden = false;
+  } catch {
+    // Ignore malformed saved draft
+  }
+}
+
+/* ==========================================================================
+   Non-Overlapping Multi-Span Inline Highlighter (Editor Backdrop & JD Peek)
+   ========================================================================== */
+function applyHighlightIntervals(rawText, intervals, appendTrailingNewlineSpace = false) {
+  if (!rawText) return '';
+
+  // Sort longest & highest-priority spans first to pick a clean non-overlapping set
+  const sortedCandidates = [...intervals].sort((a, b) => {
+    if (b.priority !== a.priority) return b.priority - a.priority;
+    const lenDiff = (b.end - b.start) - (a.end - a.start);
+    if (lenDiff !== 0) return lenDiff;
+    return a.start - b.start;
+  });
+
+  const accepted = [];
+  for (const cand of sortedCandidates) {
+    if (cand.end <= cand.start) continue;
+    // Check overlap against accepted intervals
+    let overlaps = false;
+    for (const acc of accepted) {
+      if (cand.start < acc.end && cand.end > acc.start) {
+        overlaps = true;
+        break;
+      }
+    }
+    if (!overlaps) {
+      accepted.push(cand);
+    }
+  }
+
+  accepted.sort((a, b) => a.start - b.start);
+
+  let html = '';
+  let cursor = 0;
+  for (const iv of accepted) {
+    if (iv.start > cursor) {
+      html += escapeHtml(rawText.slice(cursor, iv.start));
+    }
+    html += `<mark class="${iv.cls}">${escapeHtml(rawText.slice(iv.start, iv.end))}</mark>`;
+    cursor = iv.end;
+  }
+  if (cursor < rawText.length) {
+    html += escapeHtml(rawText.slice(cursor));
+  }
+
+  // Ensure trailing newline occupies full line height in backdrop pre-wrap div
+  if (appendTrailingNewlineSpace && rawText.endsWith('\n')) {
+    html += ' ';
+  }
+
+  return html;
+}
+
+function renderEditorBackdropHighlights(resumeText, report) {
+  if (!state.editorHighlightsOn || !report) {
+    els.editorHighlightBackdrop.innerHTML = '';
+    els.editorHighlightBackdrop.hidden = true;
+    els.editorHighlightLegend.hidden = true;
+    return;
+  }
+
+  els.editorHighlightBackdrop.hidden = false;
+  els.editorHighlightLegend.hidden = false;
+
+  const intervals = [];
+
+  // 1. Passive bullet openers (priority 3)
+  PASSIVE_LINE_HIGHLIGHT_RX.lastIndex = 0;
+  let pm;
+  while ((pm = PASSIVE_LINE_HIGHLIGHT_RX.exec(resumeText)) !== null) {
+    const start = pm.index + pm[1].length;
+    const end = start + pm[2].length;
+    intervals.push({ start, end, cls: 'hl-issue', priority: 3 });
+  }
+
+  // 2. First-person pronouns & Cliché buzzwords (priority 3)
+  const pronounRx = /\b(?:I|my|me|myself)\b/g;
+  let prm;
+  while ((prm = pronounRx.exec(resumeText)) !== null) {
+    intervals.push({ start: prm.index, end: prm.index + prm[0].length, cls: 'hl-issue', priority: 3 });
+  }
+
+  for (const phrase of CLICHE_BUZZWORDS) {
+    const rx = buildTermRegex(phrase);
+    let cm;
+    while ((cm = rx.exec(resumeText)) !== null) {
+      intervals.push({ start: cm.index, end: cm.index + cm[0].length, cls: 'hl-issue', priority: 3 });
+    }
+  }
+
+  // 3. Matched Hard & Soft Skills (exact = priority 2, synonym-only = priority 1)
+  const exactTerms = new Map();
+  const synonymTerms = new Map();
+
+  for (const kw of report.keywords.hard) {
+    if (!kw.matched) continue;
+    const jdLower = new Set(kw.jdFormsUsed.map((f) => f.toLowerCase()));
+    for (const alias of kw.resumeFormsUsed) {
+      const key = alias.toLowerCase();
+      if (kw.matchType === 'exact' || jdLower.has(key)) {
+        exactTerms.set(key, alias);
+      } else {
+        synonymTerms.set(key, alias);
+      }
+    }
+  }
+
+  for (const sk of report.keywords.soft) {
+    if (!sk.matched) continue;
+    for (const alias of sk.resumeFormsUsed || []) {
+      exactTerms.set(alias.toLowerCase(), alias);
+    }
+  }
+
+  for (const [, term] of exactTerms) {
+    const rx = buildTermRegex(term);
+    let m;
+    while ((m = rx.exec(resumeText)) !== null) {
+      const leadTrim = m[0].length - m[0].replace(/^[\s([,/|-]+/, '').length;
+      intervals.push({
+        start: m.index + leadTrim,
+        end: m.index + m[0].length,
+        cls: 'hl-exact',
+        priority: 2
+      });
+    }
+  }
+
+  for (const [key, term] of synonymTerms) {
+    if (exactTerms.has(key)) continue;
+    const rx = buildTermRegex(term);
+    let m;
+    while ((m = rx.exec(resumeText)) !== null) {
+      const leadTrim = m[0].length - m[0].replace(/^[\s([,/|-]+/, '').length;
+      intervals.push({
+        start: m.index + leadTrim,
+        end: m.index + m[0].length,
+        cls: 'hl-synonym',
+        priority: 1
+      });
+    }
+  }
+
+  els.editorHighlightBackdrop.innerHTML = applyHighlightIntervals(resumeText, intervals, true);
+  syncEditorBackdropScroll();
+}
+
+function renderHighlightedJdReference(jdText, report) {
+  if (!jdText) {
+    els.liveJdReferenceBox.textContent = '';
+    return;
+  }
+  if (!report) {
+    els.liveJdReferenceBox.textContent = jdText;
+    return;
+  }
+
+  const intervals = [];
+
+  for (const kw of report.keywords.hard) {
+    const cls =
+      kw.matchType === 'exact'
+        ? 'jd-hl-exact'
+        : kw.matchType === 'synonym'
+          ? 'jd-hl-synonym'
+          : 'jd-hl-missing';
+    const prio = !kw.matched ? 3 : kw.matchType === 'synonym' ? 2 : 1;
+
+    for (const form of kw.jdFormsUsed) {
+      const rx = buildTermRegex(form);
+      let m;
+      while ((m = rx.exec(jdText)) !== null) {
+        const leadTrim = m[0].length - m[0].replace(/^[\s([,/|-]+/, '').length;
+        intervals.push({
+          start: m.index + leadTrim,
+          end: m.index + m[0].length,
+          cls,
+          priority: prio
+        });
+      }
+    }
+  }
+
+  for (const sk of report.keywords.soft) {
+    const cls = sk.matched ? 'jd-hl-exact' : 'jd-hl-missing';
+    for (const form of sk.jdFormsUsed || []) {
+      const rx = buildTermRegex(form);
+      let m;
+      while ((m = rx.exec(jdText)) !== null) {
+        const leadTrim = m[0].length - m[0].replace(/^[\s([,/|-]+/, '').length;
+        intervals.push({
+          start: m.index + leadTrim,
+          end: m.index + m[0].length,
+          cls,
+          priority: 1
+        });
+      }
+    }
+  }
+
+  els.liveJdReferenceBox.innerHTML = applyHighlightIntervals(jdText, intervals, false);
+}
+
+function syncEditorBackdropScroll() {
+  const ta = els.liveResumeEditorTextarea;
+  const bd = els.editorHighlightBackdrop;
+  if (ta.clientWidth > 0) {
+    bd.style.width = `${ta.clientWidth}px`;
+    bd.style.height = `${ta.clientHeight}px`;
+  }
+  bd.scrollTop = ta.scrollTop;
+  bd.scrollLeft = ta.scrollLeft;
+}
+
+/* ==========================================================================
    File Upload & Drag-and-Drop Wiring
    ========================================================================== */
 async function handleDocumentUpload(file, target) {
@@ -179,6 +600,7 @@ async function handleDocumentUpload(file, target) {
     }
 
     updateWordCounters();
+    scheduleDraftSave();
     setBanner('');
     showToast(`Loaded ${file.name}`);
   } catch (err) {
@@ -216,16 +638,95 @@ function bindDropzone(dropzoneEl, fileInputEl, target) {
 }
 
 /* ==========================================================================
-   Rendering Full ATS Audit Report
+   Rendering VIEW 1: Full ATS Audit Report & Interactive Vendor Breakdown
    ========================================================================== */
+function renderPlatformStripAndBreakdown(report) {
+  els.platformCompatibilityStrip.innerHTML = report.platforms
+    .map((plat) => {
+      const isSelected = state.selectedPlatformId === plat.id;
+      return `
+        <button
+          type="button"
+          class="platform-cell ${isSelected ? 'is-selected' : ''}"
+          data-platform-id="${escapeHtml(plat.id)}"
+          aria-expanded="${isSelected}"
+        >
+          <div class="platform-top">
+            <span class="platform-name">${escapeHtml(plat.name)}</span>
+            <span class="platform-val tabular" style="color: ${scoreColorCss(plat.score)}">${plat.score}%</span>
+          </div>
+          <span class="platform-note">${escapeHtml(plat.note)}</span>
+          <span class="platform-cta">${isSelected ? 'Hide rule breakdown ▴' : 'Inspect scoring rules ▾'}</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  const selectedPlat = report.platforms.find((p) => p.id === state.selectedPlatformId);
+  if (!selectedPlat) {
+    els.platformBreakdownPanel.hidden = true;
+    els.platformBreakdownPanel.innerHTML = '';
+    return;
+  }
+
+  els.platformBreakdownPanel.hidden = false;
+  els.platformBreakdownPanel.innerHTML = `
+    <div class="plat-detail-head">
+      <div>
+        <h3 class="plat-detail-title">${escapeHtml(selectedPlat.name)} — ${selectedPlat.score}% Simulated Match</h3>
+        <p class="plat-detail-sub">${escapeHtml(selectedPlat.summary)}</p>
+      </div>
+      <button type="button" class="btn btn-ghost btn-xs" id="closePlatformBreakdownBtn">Close ✕</button>
+    </div>
+    <div class="plat-factors-grid">
+      ${selectedPlat.factors
+        .map((f) => {
+          const pillCls = f.status === 'pass' ? 'st-pass' : f.status === 'warn' ? 'st-warn' : 'st-fail';
+          const icon = f.status === 'pass' ? '✓' : f.status === 'warn' ? '!' : '✕';
+          return `
+            <div class="plat-factor-card">
+              <div class="plat-factor-top">
+                <span class="plat-factor-label">${escapeHtml(f.label)}</span>
+                <span class="status-pill ${pillCls}">${icon} ${escapeHtml(f.impact)}</span>
+              </div>
+              <p class="plat-factor-desc">${escapeHtml(f.detail)}</p>
+            </div>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+function syncCategoryDropdown(report) {
+  const counts = new Map();
+  for (const kw of report.keywords.hard) {
+    counts.set(kw.category, (counts.get(kw.category) || 0) + 1);
+  }
+
+  const sortedCats = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  if (state.keywordCategory !== 'all' && !counts.has(state.keywordCategory)) {
+    state.keywordCategory = 'all';
+  }
+
+  els.keywordCategorySelect.innerHTML =
+    `<option value="all">All Categories (${report.keywords.hard.length})</option>` +
+    sortedCats
+      .map(
+        ([cat, count]) =>
+          `<option value="${escapeHtml(cat)}" ${state.keywordCategory === cat ? 'selected' : ''}>${escapeHtml(cat)} (${count})</option>`
+      )
+      .join('');
+}
+
 function renderAuditReport(report) {
-  // 1. Overall Score Gauge
   const score = report.overallScore;
   const dashOffset = GAUGE_CIRCUMFERENCE * (1 - score / 100);
   els.scoreGaugeArc.style.strokeDasharray = `${GAUGE_CIRCUMFERENCE.toFixed(2)}`;
   els.scoreGaugeArc.style.strokeDashoffset = `${dashOffset.toFixed(2)}`;
-  els.scoreGaugeArc.style.stroke = scoreColorHex(score);
+  els.scoreGaugeArc.style.stroke = scoreColorCss(score);
   els.overallScoreValue.textContent = `${score}%`;
+  els.tabLiveScoreBadge.textContent = `${score}%`;
 
   els.verdictBadge.className = `verdict-chip band-${report.verdictTier.band}`;
   els.verdictBadge.textContent = report.verdictTier.label;
@@ -240,7 +741,6 @@ function renderAuditReport(report) {
     els.baselineDeltaBadge.hidden = true;
   }
 
-  // 2. Target Role & Diagnostic Metadata
   els.detectedRoleHeading.textContent = report.targetTitle;
   const sourceLabel =
     report.fileMeta.sourceType === 'paste'
@@ -248,7 +748,7 @@ function renderAuditReport(report) {
       : `${report.fileMeta.fileName} (${report.fileMeta.sourceType.toUpperCase()})`;
   els.scanDiagnosticMeta.textContent = `${sourceLabel} · ${report.wordCount} words · Audited in ${report.computedInMs}ms`;
 
-  // 3. 5 Weighted Pillars
+  // Interactive 5 Weighted Pillars (Click to Jump)
   const pillarOrder = ['hardSkills', 'parseability', 'impact', 'roleAlignment', 'softSkills'];
   els.pillarBreakdownList.innerHTML = pillarOrder
     .map((key) => {
@@ -261,7 +761,12 @@ function renderAuditReport(report) {
       else if (key === 'softSkills') subDetail = `${p.matchedCount}/${p.totalCount} matched`;
 
       return `
-        <div class="pillar-row">
+        <button
+          type="button"
+          class="pillar-row-btn"
+          data-jump-target="${escapeHtml(p.targetSectionId)}"
+          title="Jump to ${escapeHtml(p.label)} breakdown"
+        >
           <div class="pillar-name">
             <span>${escapeHtml(p.label)}</span>
             <span class="pillar-weight tabular">${p.weight}% wt · ${escapeHtml(subDetail)}</span>
@@ -269,35 +774,26 @@ function renderAuditReport(report) {
           <div class="bar-track" role="progressbar" aria-valuenow="${p.score}" aria-valuemin="0" aria-valuemax="100">
             <div class="bar-fill ${scoreToneClass(p.score)}" style="width: ${p.score}%"></div>
           </div>
-          <div class="pillar-score tabular">${p.score}%</div>
-        </div>
+          <div class="pillar-score tabular">
+            <span>${p.score}%</span>
+            <span class="pillar-arrow" aria-hidden="true">→</span>
+          </div>
+        </button>
       `;
     })
     .join('');
 
-  // 4. Simulated ATS Platform Strip
-  els.platformCompatibilityStrip.innerHTML = report.platforms
-    .map(
-      (plat) => `
-      <div class="platform-cell">
-        <div class="platform-top">
-          <span class="platform-name">${escapeHtml(plat.name)}</span>
-          <span class="platform-val tabular" style="color: ${scoreColorHex(plat.score)}">${plat.score}%</span>
-        </div>
-        <span class="platform-note">${escapeHtml(plat.note)}</span>
-      </div>
-    `
-    )
-    .join('');
+  // Interactive Simulated ATS Vendor Strip + Optional Expanded Rule Drawer
+  renderPlatformStripAndBreakdown(report);
 
-  // 5. Prioritized Recommendations
+  // Prioritized Recommendations
   if (report.recommendations.length === 0) {
     els.recommendationsList.innerHTML = `
       <li class="action-item">
         <span class="gain-tag prio-low">Ready</span>
         <div>
           <p class="action-title">Strong alignment across all five ATS pillars</p>
-          <p class="action-desc">Your resume covers required hard skills, clean single-column formatting, and measurable bullet outcomes.</p>
+          <p class="action-desc">Your resume covers required technical skills, clean single-column formatting, and measurable bullet outcomes.</p>
         </div>
       </li>
     `;
@@ -317,10 +813,10 @@ function renderAuditReport(report) {
       .join('');
   }
 
-  // 6. Keyword Matrix & Filter Counts
+  // Keyword Matrix
   renderKeywordTable(report);
 
-  // 7. Soft Skills Footer
+  // Soft Skills Footer
   if (report.keywords.soft.length === 0) {
     els.softSkillsFooter.innerHTML = `<span class="soft-label">Soft Skills:</span><span class="pane-meta">No explicit soft-skill competencies detected in job posting.</span>`;
   } else {
@@ -334,7 +830,7 @@ function renderAuditReport(report) {
         .join('');
   }
 
-  // 8. Parseability & Structure Checks
+  // Parseability & Structure Checks
   els.parseabilityChecksList.innerHTML = report.parseability.checks
     .map((chk) => {
       const stClass = chk.status === 'pass' ? 'st-pass' : chk.status === 'warn' ? 'st-warn' : 'st-fail';
@@ -351,7 +847,7 @@ function renderAuditReport(report) {
     })
     .join('');
 
-  // 9. Qualifications & Role Gates
+  // Qualifications & Role Gates
   const q = report.qualifications;
   const titleBadgeMap = {
     exact: '<span class="status-pill st-pass">✓ Exact Title Match</span>',
@@ -415,7 +911,7 @@ function renderAuditReport(report) {
     </div>
   `;
 
-  // 10. Measurable Impact & Bullet Audit
+  // Measurable Impact & Bullet Audit
   const imp = report.impact;
   const hygieneIssuesCount =
     imp.pronounCount + imp.clichesFound.length + imp.stuffedKeywords.length;
@@ -480,7 +976,7 @@ function renderAuditReport(report) {
 
   if (bulletCards.length === 0) {
     els.bulletIssuesContainer.innerHTML = `
-      <div style="font-size: 0.85rem; color: var(--pass-ink); font-weight: 500;">
+      <div style="font-size: 0.85rem; color: var(--pass-ink); font-weight: 600;">
         ✓ Clean bullet mechanics: strong action verb openers, healthy quantification rate, and zero cliché or pronoun flags.
       </div>
     `;
@@ -497,24 +993,33 @@ function renderKeywordTable(report) {
 
   els.keywordSummarySub.textContent = `${matchedTotal} of ${allHard.length} technical & domain keywords matched (${missingReqTotal} required missing${synTotal ? `, ${synTotal} synonym-only` : ''}).`;
 
-  // Update button counts
   document.getElementById('kwFilterAll').textContent = `All (${allHard.length})`;
   document.getElementById('kwFilterMissingReq').textContent = `Missing Required (${missingReqTotal})`;
   document.getElementById('kwFilterSynonym').textContent = `Synonym Only (${synTotal})`;
   document.getElementById('kwFilterMatched').textContent = `Matched (${matchedTotal})`;
 
+  const searchLower = state.keywordSearch.trim().toLowerCase();
+
   const filtered = allHard.filter((kw) => {
-    if (state.keywordFilter === 'missing-req') return !kw.matched && kw.priority === 'required';
-    if (state.keywordFilter === 'synonym') return kw.matchType === 'synonym';
-    if (state.keywordFilter === 'matched') return kw.matched;
+    if (state.keywordFilter === 'missing-req' && !(!kw.matched && kw.priority === 'required')) return false;
+    if (state.keywordFilter === 'synonym' && kw.matchType !== 'synonym') return false;
+    if (state.keywordFilter === 'matched' && !kw.matched) return false;
+
+    if (state.keywordCategory !== 'all' && kw.category !== state.keywordCategory) return false;
+
+    if (searchLower) {
+      const hay = `${kw.canonical} ${kw.category} ${kw.jdFormsUsed.join(' ')} ${kw.resumeFormsUsed.join(' ')} ${kw.snippet}`.toLowerCase();
+      if (!hay.includes(searchLower)) return false;
+    }
+
     return true;
   });
 
   if (filtered.length === 0) {
     els.keywordTableBody.innerHTML = `
       <tr>
-        <td colspan="6" style="text-align: center; padding: 1.5rem; color: var(--ink-muted);">
-          No keywords match this filter view.
+        <td colspan="7" style="text-align: center; padding: 1.5rem; color: var(--ink-muted);">
+          No keywords match your active filter or search query.
         </td>
       </tr>
     `;
@@ -535,12 +1040,12 @@ function renderKeywordTable(report) {
       const prioBadge =
         kw.priority === 'required'
           ? `<span class="status-pill st-neutral" style="font-weight:700;">Required</span>`
-          : `<span class="status-pill st-neutral" style="opacity:0.78;">Preferred</span>`;
+          : `<span class="status-pill st-neutral" style="opacity:0.8;">Preferred</span>`;
 
       const placementText = !kw.matched
         ? '—'
         : kw.inExperienceContext
-          ? 'In Experience & Skills'
+          ? 'Experience & Skills'
           : 'Skills List Only';
 
       const copyTarget = kw.jdFormsUsed[0] || kw.canonical;
@@ -555,12 +1060,13 @@ function renderKeywordTable(report) {
               </button>
             </div>
           </td>
+          <td><span class="kw-cat-tag">${escapeHtml(kw.category)}</span></td>
           <td>${prioBadge}</td>
           <td>${statusBadge}</td>
-          <td class="tabular" style="font-family: var(--font-mono); font-size: 0.79rem;">
+          <td class="tabular" style="font-family: var(--font-mono); font-size: 0.78rem; white-space: nowrap;">
             ${kw.jdCount}× JD · ${kw.resumeCount}× Res
           </td>
-          <td style="font-size: 0.8rem; color: var(--ink-secondary);">${escapeHtml(placementText)}</td>
+          <td style="font-size: 0.79rem; color: var(--ink-secondary); white-space: nowrap;">${escapeHtml(placementText)}</td>
           <td><div class="kw-snippet">${escapeHtml(kw.snippet || 'Mentioned in job posting')}</div></td>
         </tr>
       `;
@@ -569,10 +1075,211 @@ function renderKeywordTable(report) {
 }
 
 /* ==========================================================================
-   Rendering Live Tailoring Workbench
+   Rendering VIEW 2: "What the ATS Sees" Structured Parser Preview
+   ========================================================================== */
+function renderAtsPreview(report) {
+  const prof = report.parsedProfile;
+  const id = prof.identity;
+
+  const fieldVal = (val, fallback = 'Not Extracted') =>
+    val
+      ? `<span class="identity-v">${escapeHtml(val)}</span>`
+      : `<span class="identity-v is-missing">✕ ${escapeHtml(fallback)}</span>`;
+
+  const linksHtml =
+    id.links.length > 0
+      ? `<div class="chip-cloud">${id.links.map((l) => `<span class="status-pill st-neutral">${escapeHtml(l)}</span>`).join('')}</div>`
+      : `<span class="identity-v is-missing">✕ No LinkedIn / GitHub / Portfolio URL found</span>`;
+
+  const hazardsHtml =
+    id.layoutHazards.length > 0
+      ? `<div class="hazard-alert-box"><strong>Binary Layout Hazards Detected:</strong> ${escapeHtml(id.layoutHazards.join(' · '))}</div>`
+      : '';
+
+  els.atsIdentityCard.innerHTML = `
+    <div class="identity-kv-grid">
+      <span class="identity-k">Candidate</span>
+      ${fieldVal(id.fullName)}
+      <span class="identity-k">Headline</span>
+      ${id.headline ? `<span class="identity-v">${escapeHtml(id.headline)}</span>` : `<span class="pane-meta">None below name (optional)</span>`}
+      <span class="identity-k">Email</span>
+      ${fieldVal(id.email, 'Missing Email')}
+      <span class="identity-k">Phone</span>
+      ${fieldVal(id.phone, 'Missing Phone')}
+      <span class="identity-k">Location</span>
+      ${fieldVal(id.location, 'No City/State or Remote tag')}
+      <span class="identity-k">Profiles</span>
+      <div>${linksHtml}</div>
+      <span class="identity-k">Ingestion</span>
+      <span class="pane-meta tabular">${escapeHtml(id.fileName)} (${escapeHtml(id.sourceType.toUpperCase())} · ~${id.pageCount} page${id.pageCount > 1 ? 's' : ''})</span>
+    </div>
+    ${hazardsHtml}
+  `;
+
+  // Section Bucket Mapping Grid
+  const bucketsHtml = prof.sectionBuckets
+    .map(
+      (b) => `
+        <div class="bucket-card">
+          <div>
+            <span class="bucket-name">${escapeHtml(b.label)}</span>
+            <span class="bucket-heading-sub">${escapeHtml(b.heading)}</span>
+          </div>
+          <span class="status-pill ${b.mapped ? 'st-pass' : 'st-neutral'} tabular">
+            ${b.mapped ? `${b.lineCount} lines` : 'Empty'}
+          </span>
+        </div>
+      `
+    )
+    .join('');
+
+  const unmappedHtml =
+    prof.unmappedHeadings.length > 0
+      ? `<div class="unmapped-warning-box">
+          <strong>Unrecognized Section Heading(s):</strong> "${escapeHtml(prof.unmappedHeadings.join('", "'))}" (${prof.unmappedLines.length} lines routed to generic Other bucket). Rename to standard ATS headers like EXPERIENCE, PROJECTS, or SKILLS.
+        </div>`
+      : '';
+
+  els.atsSectionMappingGrid.innerHTML = `<div class="bucket-grid">${bucketsHtml}</div>${unmappedHtml}`;
+
+  // Work History Timeline & Chronology Alerts
+  els.atsTotalTenureBadge.textContent = `${prof.workHistory.length} role${prof.workHistory.length === 1 ? '' : 's'} · ~${report.qualifications.estimatedResumeYears} yrs merged tenure`;
+
+  els.atsChronologyAlerts.innerHTML = prof.chronologyAlerts
+    .map(
+      (al) => `
+        <div class="chrono-alert-item sev-${escapeHtml(al.severity)}">
+          ${al.severity === 'fail' ? '✕' : al.severity === 'warn' ? '!' : 'ℹ'} ${escapeHtml(al.text)}
+        </div>
+      `
+    )
+    .join('');
+
+  if (prof.workHistory.length === 0) {
+    els.atsWorkTimelineList.innerHTML = `
+      <p class="pane-meta" style="margin: 0;">
+        No structured work roles were isolated under an Experience heading. Ensure your resume uses a standard "EXPERIENCE" or "WORK EXPERIENCE" heading with "Role | Company | Month Year – Month Year" lines.
+      </p>
+    `;
+  } else {
+    els.atsWorkTimelineList.innerHTML = prof.workHistory
+      .map((role) => {
+        const skillsTags =
+          role.skillsDemonstrated.length > 0
+            ? role.skillsDemonstrated
+                .map((s) => `<span class="status-pill st-pass">✓ ${escapeHtml(s)}</span>`)
+                .join('')
+            : `<span class="status-pill st-neutral">0 target JD skills in this role's bullets</span>`;
+
+        return `
+          <div class="timeline-role-card">
+            <div class="timeline-role-head">
+              <div>
+                <div class="timeline-role-title">${escapeHtml(role.title)}</div>
+                <div class="timeline-role-org">${escapeHtml(role.company)}${role.location ? ` · ${escapeHtml(role.location)}` : ''}</div>
+              </div>
+              <div class="timeline-role-dates tabular">
+                <div><strong>${escapeHtml(role.dateLabel)}</strong></div>
+                <div>${escapeHtml(role.durationLabel)}</div>
+              </div>
+            </div>
+            <div class="timeline-role-meta">
+              <span class="status-pill st-neutral tabular">${role.bulletCount} bullet${role.bulletCount === 1 ? '' : 's'} (${role.quantifiedBullets} quantified)</span>
+              ${skillsTags}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  // Education, Certifications & Projects
+  const requiredCertSet = new Set(report.qualifications.certMatches.map((c) => c.canonical));
+
+  const eduHtml =
+    prof.educationEntries.length > 0
+      ? prof.educationEntries.map((e) => `<div style="font-size: 0.84rem; margin-bottom: 0.35rem;"><strong>•</strong> ${escapeHtml(e)}</div>`).join('')
+      : `<span class="pane-meta">No degree entry isolated under Education.</span>`;
+
+  const certsHtml =
+    prof.certificationsFound.length > 0
+      ? `<div class="chip-cloud">${prof.certificationsFound
+          .map(
+            (c) =>
+              `<span class="status-pill ${requiredCertSet.has(c) ? 'st-pass' : 'st-neutral'}">${requiredCertSet.has(c) ? '✓ JD Match: ' : ''}${escapeHtml(c)}</span>`
+          )
+          .join('')}</div>`
+      : `<span class="pane-meta">No named industry certifications detected on resume.</span>`;
+
+  const projHtml =
+    prof.projectEntries.length > 0
+      ? prof.projectEntries
+          .map(
+            (p) =>
+              `<div style="font-size: 0.83rem; margin-bottom: 0.35rem;"><strong>${escapeHtml(p.name)}</strong> <span class="pane-meta tabular">(${p.bullets.length} bullet${p.bullets.length === 1 ? '' : 's'})</span></div>`
+          )
+          .join('')
+      : `<span class="pane-meta">No dedicated Projects section detected.</span>`;
+
+  els.atsEducationCertsContainer.innerHTML = `
+    <div class="edu-group-block">
+      <h3 class="edu-group-title">Academic Degrees</h3>
+      ${eduHtml}
+    </div>
+    <div class="edu-group-block">
+      <h3 class="edu-group-title">Recognized Certifications</h3>
+      ${certsHtml}
+    </div>
+    <div class="edu-group-block">
+      <h3 class="edu-group-title">Parsed Projects</h3>
+      ${projHtml}
+    </div>
+  `;
+
+  // Indexed Technical Skills Inventory
+  const invEntries = Object.entries(prof.skillsInventory);
+  if (invEntries.length === 0) {
+    els.atsSkillsInventoryContainer.innerHTML = `<span class="pane-meta">No taxonomy skills detected yet.</span>`;
+  } else {
+    const jdHardMap = new Map(report.keywords.hard.map((k) => [k.canonical, k]));
+    els.atsSkillsInventoryContainer.innerHTML = invEntries
+      .map(
+        ([cat, skills]) => `
+          <div class="inv-cat-row">
+            <div class="inv-cat-name">${escapeHtml(cat)} (${skills.length})</div>
+            <div class="chip-cloud">
+              ${skills
+                .map((s) => {
+                  const inJd = jdHardMap.has(s);
+                  return `<span class="status-pill ${inJd ? 'st-pass' : 'st-neutral'}">${inJd ? '✓ ' : ''}${escapeHtml(s)}</span>`;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+      )
+      .join('');
+  }
+
+  // Raw Linear Text Stream
+  els.atsRawStreamBox.innerHTML = prof.rawLines
+    .map(
+      (line, idx) => `
+        <div class="raw-line">
+          <span class="raw-ln">${String(idx + 1).padStart(2, '0')}</span>
+          <span>${line ? escapeHtml(line) : '&nbsp;'}</span>
+        </div>
+      `
+    )
+    .join('');
+}
+
+/* ==========================================================================
+   Rendering VIEW 3: Live Tailoring Workbench & Synchronized Highlights
    ========================================================================== */
 function renderLiveInspector(report) {
   els.liveScoreValue.textContent = `${report.overallScore}%`;
+  els.tabLiveScoreBadge.textContent = `${report.overallScore}%`;
 
   if (state.baselineScore !== null) {
     const diff = report.overallScore - state.baselineScore;
@@ -583,7 +1290,6 @@ function renderLiveInspector(report) {
     }
   }
 
-  // Cross-reference current keyword status against baseline missing required list
   const currentMap = new Map(report.keywords.hard.map((k) => [k.canonical, k]));
 
   const reqTargets =
@@ -591,8 +1297,13 @@ function renderLiveInspector(report) {
       ? state.baselineMissingRequired
       : report.keywords.missingRequired.map((k) => k.canonical);
 
+  const actionHint =
+    state.chipClickMode === 'insert'
+      ? 'Click to insert at cursor (or Shift+Click to copy)'
+      : 'Click to copy (or Shift+Click to insert at cursor)';
+
   if (reqTargets.length === 0) {
-    els.liveMissingReqChips.innerHTML = `<span style="font-size: 0.8rem; color: var(--pass-ink);">✓ All required hard skills are present!</span>`;
+    els.liveMissingReqChips.innerHTML = `<span style="font-size: 0.8rem; color: var(--pass-ink); font-weight: 600;">✓ All required hard skills are present!</span>`;
   } else {
     els.liveMissingReqChips.innerHTML = reqTargets
       .map((canonical) => {
@@ -604,7 +1315,7 @@ function renderLiveInspector(report) {
             type="button"
             class="insert-chip ${isMatched ? 'is-matched' : ''}"
             data-chip-kw="${escapeHtml(copyVal)}"
-            title="Click to copy '${escapeHtml(copyVal)}' (Shift+Click to insert at cursor)"
+            title="${escapeHtml(actionHint)}: '${escapeHtml(copyVal)}'"
           >
             <span>${isMatched ? '✓' : '+'}</span>
             <span>${escapeHtml(canonical)}</span>
@@ -627,7 +1338,7 @@ function renderLiveInspector(report) {
             type="button"
             class="insert-chip ${isResolved ? 'is-matched' : ''}"
             data-chip-kw="${escapeHtml(item.targetPhrase)}"
-            title="Click to copy exact JD phrasing '${escapeHtml(item.targetPhrase)}'"
+            title="${escapeHtml(actionHint)}: '${escapeHtml(item.targetPhrase)}'"
           >
             <span>${isResolved ? '✓' : '+'}</span>
             <span>${escapeHtml(item.targetPhrase)}</span>
@@ -649,23 +1360,26 @@ function renderLiveInspector(report) {
     <div>${imp.pronounCount === 0 && imp.clichesFound.length === 0 ? '✓' : '○'} Pronouns &amp; clichés: <strong>${imp.pronounCount + imp.clichesFound.length}</strong></div>
   `;
 
-  els.liveJdReferenceBox.textContent = els.jdTextarea.value.trim();
+  renderEditorBackdropHighlights(els.liveResumeEditorTextarea.value, report);
+  renderHighlightedJdReference(els.jdTextarea.value.trim(), report);
 }
 
 /* ==========================================================================
-   Primary Scan Execution & Mode Switching
+   Primary Scan Execution & 3-Tab Mode Switching
    ========================================================================== */
-function runFreshScan({ saveAutoHistory = true, scrollIntoView = true } = {}) {
+function runFreshScan({ saveAutoHistory = true, scrollIntoView = true, collapseIntake = true } = {}) {
   const resumeText = els.resumeTextarea.value.trim();
   const jdText = els.jdTextarea.value.trim();
 
   if (resumeText.length < 30) {
     setBanner('Please upload or paste your resume (at least 30 characters) before scanning.', true);
+    setIntakeCollapsed(false);
     els.resumeTextarea.focus();
     return;
   }
   if (jdText.length < 40) {
     setBanner('Please paste or import a target job posting so the scanner can extract required keywords and qualifications.', true);
+    setIntakeCollapsed(false);
     els.jdTextarea.focus();
     return;
   }
@@ -689,11 +1403,22 @@ function runFreshScan({ saveAutoHistory = true, scrollIntoView = true } = {}) {
   ];
 
   els.liveResumeEditorTextarea.value = resumeText;
+  state.lastEditorCursor = resumeText.length;
   updateWordCounters();
 
   els.resultsWorkspace.hidden = false;
+  syncCategoryDropdown(report);
   renderAuditReport(report);
+  renderAtsPreview(report);
   renderLiveInspector(report);
+
+  if (collapseIntake) {
+    setIntakeCollapsed(true);
+  } else {
+    updateCollapsedSummaryText();
+  }
+
+  scheduleDraftSave();
 
   if (saveAutoHistory) {
     saveScanToHistory(report, resumeText, jdText, false);
@@ -706,19 +1431,118 @@ function runFreshScan({ saveAutoHistory = true, scrollIntoView = true } = {}) {
 
 function switchWorkspaceMode(mode) {
   state.activeView = mode;
+
   const isReport = mode === 'report';
+  const isPreview = mode === 'ats-preview';
+  const isEditor = mode === 'editor';
 
   els.tabAuditReport.classList.toggle('is-active', isReport);
   els.tabAuditReport.setAttribute('aria-selected', String(isReport));
   els.auditReportView.hidden = !isReport;
 
-  els.tabLiveEditor.classList.toggle('is-active', !isReport);
-  els.tabLiveEditor.setAttribute('aria-selected', String(!isReport));
-  els.liveEditorView.hidden = isReport;
+  els.tabAtsPreview.classList.toggle('is-active', isPreview);
+  els.tabAtsPreview.setAttribute('aria-selected', String(isPreview));
+  els.atsPreviewView.hidden = !isPreview;
 
-  if (!isReport) {
+  els.tabLiveEditor.classList.toggle('is-active', isEditor);
+  els.tabLiveEditor.setAttribute('aria-selected', String(isEditor));
+  els.liveEditorView.hidden = !isEditor;
+
+  if (isEditor) {
+    renderEditorBackdropHighlights(els.liveResumeEditorTextarea.value, state.currentReport);
+    syncEditorBackdropScroll();
     els.liveResumeEditorTextarea.focus();
   }
+}
+
+/* ==========================================================================
+   Formatted ATS-Safe Resume Export Modal (.docx, Printable PDF, .txt)
+   ========================================================================== */
+function getActiveResumeDraftText() {
+  return (els.liveResumeEditorTextarea.value || els.resumeTextarea.value || '').trim();
+}
+
+function buildResumeFileSlug(draftText) {
+  const doc = parseTailoredResumeToDocument(draftText);
+  const nameSlug = (doc.fullName || 'resume')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  const roleSlug = ((state.currentReport && state.currentReport.targetTitle) || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  return roleSlug && roleSlug !== 'target-role'
+    ? `${nameSlug || 'tailored'}-${roleSlug}`
+    : `${nameSlug || 'tailored'}-resume`;
+}
+
+function refreshResumePreviewModal() {
+  const draft = getActiveResumeDraftText();
+  els.densityStandardBtn.classList.toggle('is-active', !state.exportCompact);
+  els.densityCompactBtn.classList.toggle('is-active', state.exportCompact);
+  els.resumePreviewViewport.innerHTML = renderFormattedResumeHtml(draft, {
+    compact: state.exportCompact
+  });
+}
+
+function openResumeExportModal() {
+  const draft = getActiveResumeDraftText();
+  if (!draft) {
+    showToast('Add or scan a resume first before exporting.');
+    return;
+  }
+  refreshResumePreviewModal();
+  els.resumeExportModal.hidden = false;
+}
+
+async function handleDownloadAtsDocx() {
+  const draft = getActiveResumeDraftText();
+  if (!draft) return;
+
+  try {
+    const blob = await generateAtsSafeDocxBlob(draft, { compact: state.exportCompact });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${buildResumeFileSlug(draft)}.docx`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Downloaded ATS-safe .docx (${state.exportCompact ? 'Compact 1-Page' : 'Standard'})`);
+  } catch (err) {
+    showToast(err.message || 'Unable to generate .docx file');
+  }
+}
+
+function handlePrintFormattedPdfResume() {
+  const draft = getActiveResumeDraftText();
+  if (!draft) return;
+
+  els.printableResumeMount.innerHTML = renderFormattedResumeHtml(draft, {
+    compact: state.exportCompact
+  });
+  document.body.classList.add('is-printing-resume');
+
+  const cleanup = () => {
+    document.body.classList.remove('is-printing-resume');
+    window.removeEventListener('afterprint', cleanup);
+  };
+  window.addEventListener('afterprint', cleanup);
+  window.print();
+  setTimeout(cleanup, 600);
+}
+
+function downloadTailoredResumeTxt() {
+  const content = getActiveResumeDraftText();
+  if (!content) return;
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${buildResumeFileSlug(content)}.txt`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast('Downloaded plain-text .txt draft');
 }
 
 /* ==========================================================================
@@ -738,7 +1562,7 @@ function writeHistoryEntries(entries) {
   try {
     localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(entries.slice(0, 25)));
   } catch {
-    // Ignore storage quota issues gracefully
+    // Ignore quota errors
   }
   els.historyCountBadge.textContent = String(Math.min(entries.length, 25));
 }
@@ -747,7 +1571,6 @@ function saveScanToHistory(report, resumeText, jdText, notifyToast = true) {
   const entries = loadHistoryEntries();
   const signature = `${report.targetTitle}|${report.overallScore}|${resumeText.length}|${jdText.length}`;
 
-  // Avoid consecutive identical duplicates
   if (entries.length > 0 && entries[0].signature === signature) {
     if (notifyToast) showToast('This scan snapshot is already at the top of your history.');
     return;
@@ -782,7 +1605,7 @@ function renderHistoryDrawerList() {
 
   if (entries.length === 0) {
     els.historyListContainer.innerHTML = `
-      <p style="font-size: 0.85rem; color: var(--ink-muted); margin-top: 0.5rem;">
+      <p style="font-size: 0.84rem; color: var(--ink-muted); margin-top: 0.5rem;">
         No saved scans yet. Run an ATS scan to compare your resume across multiple job postings locally.
       </p>
     `;
@@ -801,7 +1624,7 @@ function renderHistoryDrawerList() {
         <div class="history-entry">
           <div class="history-entry-top">
             <span class="history-role">${escapeHtml(entry.targetTitle)}</span>
-            <span class="history-score tabular" style="color: ${scoreColorHex(entry.overallScore)}">${entry.overallScore}%</span>
+            <span class="history-score tabular" style="color: ${scoreColorCss(entry.overallScore)}">${entry.overallScore}%</span>
           </div>
           <div class="history-meta tabular">
             ${escapeHtml(entry.sourceName)} · ${escapeHtml(dateStr)}
@@ -810,10 +1633,10 @@ function renderHistoryDrawerList() {
             Keywords ${entry.pillars.hardSkills}% · Parse ${entry.pillars.parseability}% · Impact ${entry.pillars.impact}%
           </div>
           <div class="history-entry-actions">
-            <button type="button" class="btn btn-secondary" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;" data-restore-id="${escapeHtml(entry.id)}">
+            <button type="button" class="btn btn-secondary btn-xs" data-restore-id="${escapeHtml(entry.id)}">
               Load Scan
             </button>
-            <button type="button" class="btn btn-ghost" style="padding: 0.35rem 0.65rem; font-size: 0.78rem;" data-delete-id="${escapeHtml(entry.id)}">
+            <button type="button" class="btn btn-ghost btn-xs" data-delete-id="${escapeHtml(entry.id)}">
               Delete
             </button>
           </div>
@@ -823,9 +1646,6 @@ function renderHistoryDrawerList() {
     .join('');
 }
 
-/* ==========================================================================
-   Export Helpers (JSON Audit, Printable PDF, Tailored TXT)
-   ========================================================================== */
 function exportReportAsJson() {
   if (!state.currentReport) return;
   const slug = (state.currentReport.targetTitle || 'audit')
@@ -841,6 +1661,13 @@ function exportReportAsJson() {
     targetTitle: state.currentReport.targetTitle,
     pillars: state.currentReport.pillars,
     platforms: state.currentReport.platforms,
+    parsedProfile: {
+      identity: state.currentReport.parsedProfile.identity,
+      workHistory: state.currentReport.parsedProfile.workHistory,
+      chronologyAlerts: state.currentReport.parsedProfile.chronologyAlerts,
+      educationEntries: state.currentReport.parsedProfile.educationEntries,
+      certificationsFound: state.currentReport.parsedProfile.certificationsFound
+    },
     recommendations: state.currentReport.recommendations,
     missingRequiredSkills: state.currentReport.keywords.missingRequired.map((k) => k.canonical),
     missingPreferredSkills: state.currentReport.keywords.missingPreferred.map((k) => k.canonical),
@@ -863,23 +1690,13 @@ function exportReportAsJson() {
   showToast('Downloaded JSON audit report');
 }
 
-function downloadTailoredResumeTxt() {
-  const content = els.liveResumeEditorTextarea.value.trim() || els.resumeTextarea.value.trim();
-  if (!content) return;
-  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'tailored-resume.txt';
-  a.click();
-  URL.revokeObjectURL(url);
-  showToast('Downloaded tailored-resume.txt');
-}
-
 /* ==========================================================================
    Event Listeners Initialization
    ========================================================================== */
 function init() {
+  syncThemeUi();
+  els.themeToggleBtn.addEventListener('click', toggleColorTheme);
+
   // Populate Preset Dropdown
   els.presetSelect.innerHTML = SAMPLE_PRESETS.map(
     (p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)}</option>`
@@ -891,12 +1708,33 @@ function init() {
     state.jdFileMeta = null;
     els.resumeFilePill.hidden = true;
     els.jdFilePill.hidden = true;
+    els.draftRecoveryBanner.hidden = true;
     els.resumeTextarea.value = selected.resumeText;
     els.jdTextarea.value = selected.jdText;
     updateWordCounters();
     switchWorkspaceMode('report');
-    runFreshScan({ saveAutoHistory: false, scrollIntoView: true });
+    runFreshScan({ saveAutoHistory: false, scrollIntoView: true, collapseIntake: true });
     showToast(`Loaded "${selected.roleTag}" benchmark`);
+  });
+
+  // Draft Recovery Banner actions
+  els.dismissDraftBannerBtn.addEventListener('click', () => {
+    els.draftRecoveryBanner.hidden = true;
+  });
+
+  els.discardRecoveredDraftBtn.addEventListener('click', () => {
+    els.draftRecoveryBanner.hidden = true;
+    els.resetAllBtn.click();
+  });
+
+  // Collapsible Intake Controls
+  els.expandIntakeBtn.addEventListener('click', () => {
+    setIntakeCollapsed(false);
+    els.resumeTextarea.focus();
+  });
+
+  els.collapseIntakeBtn.addEventListener('click', () => {
+    if (state.currentReport) setIntakeCollapsed(true);
   });
 
   // Bind File Uploaders
@@ -918,39 +1756,85 @@ function init() {
   // Textarea Listeners
   els.resumeTextarea.addEventListener('input', () => {
     updateWordCounters();
+    scheduleDraftSave();
   });
 
   els.jdTextarea.addEventListener('input', () => {
     updateWordCounters();
+    scheduleDraftSave();
   });
 
   els.resetAllBtn.addEventListener('click', () => {
     state.resumeFileMeta = null;
     state.jdFileMeta = null;
     state.currentReport = null;
+    state.baselineResumeText = '';
+    state.baselineScore = null;
+    state.selectedPlatformId = null;
     els.resumeFilePill.hidden = true;
     els.jdFilePill.hidden = true;
+    els.draftRecoveryBanner.hidden = true;
     els.resumeTextarea.value = '';
     els.jdTextarea.value = '';
+    els.liveResumeEditorTextarea.value = '';
     els.resultsWorkspace.hidden = true;
+    setIntakeCollapsed(false);
+    clearSavedDraft();
     setBanner('');
     updateWordCounters();
   });
 
   els.analyzeBtn.addEventListener('click', () => {
+    els.draftRecoveryBanner.hidden = true;
     switchWorkspaceMode('report');
-    runFreshScan({ saveAutoHistory: true, scrollIntoView: true });
+    runFreshScan({ saveAutoHistory: true, scrollIntoView: true, collapseIntake: true });
   });
 
-  // Mode Tabs
+  // 3-Tab Mode Switchers
   els.tabAuditReport.addEventListener('click', () => switchWorkspaceMode('report'));
+  els.tabAtsPreview.addEventListener('click', () => switchWorkspaceMode('ats-preview'));
   els.tabLiveEditor.addEventListener('click', () => switchWorkspaceMode('editor'));
+
   els.jumpToLiveEditorBtn.addEventListener('click', () => {
     switchWorkspaceMode('editor');
     els.resultsWorkspace.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 
-  // Keyword Filter Group
+  els.jumpToAtsPreviewBtn.addEventListener('click', () => {
+    switchWorkspaceMode('ats-preview');
+    els.resultsWorkspace.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+
+  // Interactive 5-Pillar Jump Navigation
+  els.pillarBreakdownList.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-jump-target]');
+    if (!btn) return;
+    const targetEl = document.getElementById(btn.dataset.jumpTarget);
+    if (!targetEl) return;
+    targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    targetEl.classList.remove('is-flashed');
+    void targetEl.offsetWidth;
+    targetEl.classList.add('is-flashed');
+    setTimeout(() => targetEl.classList.remove('is-flashed'), 1500);
+  });
+
+  // Interactive ATS Vendor Compatibility Breakdown
+  els.platformCompatibilityStrip.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-platform-id]');
+    if (!card || !state.currentReport) return;
+    const id = card.dataset.platformId;
+    state.selectedPlatformId = state.selectedPlatformId === id ? null : id;
+    renderPlatformStripAndBreakdown(state.currentReport);
+  });
+
+  els.platformBreakdownPanel.addEventListener('click', (e) => {
+    if (e.target.closest('#closePlatformBreakdownBtn') && state.currentReport) {
+      state.selectedPlatformId = null;
+      renderPlatformStripAndBreakdown(state.currentReport);
+    }
+  });
+
+  // Keyword Filter Pills, Search Input & Category Dropdown
   els.keywordFilterGroup.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-filter]');
     if (!btn || !state.currentReport) return;
@@ -959,6 +1843,16 @@ function init() {
       b.classList.toggle('is-active', b === btn);
     });
     renderKeywordTable(state.currentReport);
+  });
+
+  els.keywordSearchInput.addEventListener('input', () => {
+    state.keywordSearch = els.keywordSearchInput.value;
+    if (state.currentReport) renderKeywordTable(state.currentReport);
+  });
+
+  els.keywordCategorySelect.addEventListener('change', () => {
+    state.keywordCategory = els.keywordCategorySelect.value;
+    if (state.currentReport) renderKeywordTable(state.currentReport);
   });
 
   // Copy Keyword from Table
@@ -974,11 +1868,48 @@ function init() {
     }
   });
 
-  // Live Resume Tailoring Editor (Debounced Real-Time Recalculation)
+  // Live Editor Synchronized Scroll & Cursor Tracking
+  const recordEditorCursor = () => {
+    state.lastEditorCursor = {
+      start: els.liveResumeEditorTextarea.selectionStart ?? els.liveResumeEditorTextarea.value.length,
+      end: els.liveResumeEditorTextarea.selectionEnd ?? els.liveResumeEditorTextarea.value.length
+    };
+  };
+
+  els.liveResumeEditorTextarea.addEventListener('scroll', syncEditorBackdropScroll);
+  els.liveResumeEditorTextarea.addEventListener('keyup', recordEditorCursor);
+  els.liveResumeEditorTextarea.addEventListener('mouseup', recordEditorCursor);
+  els.liveResumeEditorTextarea.addEventListener('blur', recordEditorCursor);
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(syncEditorBackdropScroll).observe(els.liveResumeEditorTextarea);
+  }
+
+  // Toggle Inline Highlights
+  els.toggleEditorHighlightsBtn.addEventListener('click', () => {
+    state.editorHighlightsOn = !state.editorHighlightsOn;
+    els.toggleEditorHighlightsBtn.classList.toggle('is-toggled', state.editorHighlightsOn);
+    els.toggleEditorHighlightsBtn.setAttribute('aria-pressed', String(state.editorHighlightsOn));
+    els.toggleEditorHighlightsBtn.textContent = `Inline Highlights: ${state.editorHighlightsOn ? 'On' : 'Off'}`;
+    renderEditorBackdropHighlights(els.liveResumeEditorTextarea.value, state.currentReport);
+  });
+
+  // Toggle Chip Click Mode (1-Click Insert vs. Copy)
+  els.chipActionModeBtn.addEventListener('click', () => {
+    state.chipClickMode = state.chipClickMode === 'insert' ? 'copy' : 'insert';
+    els.chipActionModeBtn.textContent =
+      state.chipClickMode === 'insert' ? 'Click: Insert at Cursor' : 'Click: Copy Keyword';
+    if (state.currentReport) renderLiveInspector(state.currentReport);
+  });
+
+  // Live Resume Tailoring Editor (Immediate Backdrop Update + Debounced Score Recalculation)
   let liveDebounce = null;
   els.liveResumeEditorTextarea.addEventListener('input', () => {
     els.resumeTextarea.value = els.liveResumeEditorTextarea.value;
+    recordEditorCursor();
     updateWordCounters();
+    updateCollapsedSummaryText();
+    renderEditorBackdropHighlights(els.liveResumeEditorTextarea.value, state.currentReport);
+    scheduleDraftSave();
 
     if (liveDebounce) clearTimeout(liveDebounce);
     liveDebounce = setTimeout(() => {
@@ -987,22 +1918,29 @@ function init() {
       if (draft.length >= 20 && jd.length >= 20) {
         const updatedReport = evaluateAtsMatch(draft, jd, state.resumeFileMeta);
         state.currentReport = updatedReport;
+        syncCategoryDropdown(updatedReport);
         renderAuditReport(updatedReport);
+        renderAtsPreview(updatedReport);
         renderLiveInspector(updatedReport);
       }
-    }, 110);
+    }, 95);
   });
 
-  // Click or Shift+Click Keyword Chips in Live Inspector
+  // Skill Chip Click Handler (1-Click Insert at Cursor or Copy)
   const handleChipClick = async (e) => {
     const chip = e.target.closest('[data-chip-kw]');
     if (!chip) return;
     const phrase = chip.dataset.chipKw;
 
-    if (e.shiftKey) {
+    const shouldInsert =
+      (state.chipClickMode === 'insert' && !e.shiftKey) ||
+      (state.chipClickMode === 'copy' && e.shiftKey);
+
+    if (shouldInsert) {
       const ta = els.liveResumeEditorTextarea;
-      const start = ta.selectionStart ?? ta.value.length;
-      const end = ta.selectionEnd ?? ta.value.length;
+      const saved = state.lastEditorCursor;
+      const start = saved && typeof saved.start === 'number' ? saved.start : ta.value.length;
+      const end = saved && typeof saved.end === 'number' ? saved.end : start;
       const before = ta.value.slice(0, start);
       const after = ta.value.slice(end);
       const spacer = before && !/[\s,;(]$/.test(before) ? ', ' : '';
@@ -1010,14 +1948,15 @@ function init() {
       ta.focus();
       const cursor = (before + spacer + phrase).length;
       ta.setSelectionRange(cursor, cursor);
+      state.lastEditorCursor = { start: cursor, end: cursor };
       ta.dispatchEvent(new Event('input'));
-      showToast(`Inserted "${phrase}" into draft`);
+      showToast(`Inserted "${phrase}" into resume draft`);
       return;
     }
 
     try {
       await navigator.clipboard.writeText(phrase);
-      showToast(`Copied "${phrase}" (Tip: Shift+Click inserts at cursor)`);
+      showToast(`Copied "${phrase}" to clipboard`);
     } catch {
       showToast(`Keyword: ${phrase}`);
     }
@@ -1035,16 +1974,43 @@ function init() {
 
   els.copyTailoredResumeBtn.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(els.liveResumeEditorTextarea.value);
+      await navigator.clipboard.writeText(getActiveResumeDraftText());
       showToast('Copied tailored resume text to clipboard');
     } catch {
       showToast('Select all in editor and press Ctrl/Cmd+C to copy');
     }
   });
 
-  els.downloadTailoredTxtBtn.addEventListener('click', downloadTailoredResumeTxt);
+  // Formatted Resume Export Modal & Direct Export Triggers
+  els.openResumeExportModalBtn.addEventListener('click', openResumeExportModal);
+  els.editorPreviewPdfResumeBtn.addEventListener('click', openResumeExportModal);
+  els.editorDownloadDocxBtn.addEventListener('click', handleDownloadAtsDocx);
 
-  // Exports & Snapshot
+  els.closeResumeExportModalBtn.addEventListener('click', () => {
+    els.resumeExportModal.hidden = true;
+  });
+
+  els.resumeExportModal.addEventListener('click', (e) => {
+    if (e.target === els.resumeExportModal) {
+      els.resumeExportModal.hidden = true;
+    }
+  });
+
+  els.densityStandardBtn.addEventListener('click', () => {
+    state.exportCompact = false;
+    refreshResumePreviewModal();
+  });
+
+  els.densityCompactBtn.addEventListener('click', () => {
+    state.exportCompact = true;
+    refreshResumePreviewModal();
+  });
+
+  els.modalDownloadTxtBtn.addEventListener('click', downloadTailoredResumeTxt);
+  els.modalPrintPdfResumeBtn.addEventListener('click', handlePrintFormattedPdfResume);
+  els.modalDownloadDocxBtn.addEventListener('click', handleDownloadAtsDocx);
+
+  // Audit Report Exports & Snapshot
   els.saveSnapshotBtn.addEventListener('click', () => {
     if (!state.currentReport) return;
     saveScanToHistory(
@@ -1059,12 +2025,19 @@ function init() {
 
   els.printReportBtn.addEventListener('click', () => {
     if (!state.currentReport) return;
+    document.body.classList.remove('is-printing-resume');
     const prevFilter = state.keywordFilter;
+    const prevCat = state.keywordCategory;
+    const prevSearch = state.keywordSearch;
     state.keywordFilter = 'all';
+    state.keywordCategory = 'all';
+    state.keywordSearch = '';
     renderKeywordTable(state.currentReport);
     switchWorkspaceMode('report');
     window.print();
     state.keywordFilter = prevFilter;
+    state.keywordCategory = prevCat;
+    state.keywordSearch = prevSearch;
     renderKeywordTable(state.currentReport);
   });
 
@@ -1085,8 +2058,12 @@ function init() {
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !els.historyDrawer.hidden) {
-      els.historyDrawer.hidden = true;
+    if (e.key === 'Escape') {
+      if (!els.resumeExportModal.hidden) {
+        els.resumeExportModal.hidden = true;
+      } else if (!els.historyDrawer.hidden) {
+        els.historyDrawer.hidden = true;
+      }
     }
   });
 
@@ -1106,11 +2083,12 @@ function init() {
         state.jdFileMeta = null;
         els.resumeFilePill.hidden = true;
         els.jdFilePill.hidden = true;
+        els.draftRecoveryBanner.hidden = true;
         els.resumeTextarea.value = found.resumeText;
         els.jdTextarea.value = found.jdText;
         els.historyDrawer.hidden = true;
         switchWorkspaceMode('report');
-        runFreshScan({ saveAutoHistory: false, scrollIntoView: true });
+        runFreshScan({ saveAutoHistory: false, scrollIntoView: true, collapseIntake: true });
         showToast(`Restored "${found.targetTitle}" scan`);
       }
       return;
@@ -1126,6 +2104,7 @@ function init() {
 
   renderHistoryDrawerList();
   updateWordCounters();
+  tryRestoreSavedDraft();
 }
 
 init();

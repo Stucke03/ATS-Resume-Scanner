@@ -1,7 +1,7 @@
 /**
  * Built-in Realistic Sample Resume + Job Posting Presets
- * Calibrated across 3 realistic score bands so users can immediately test
- * missing keyword insertion, synonym matching, and bullet quantification in the Live Editor.
+ * Calibrated across realistic score bands across Cybersecurity, Full-Stack SWE,
+ * AI/LLM Cloud Engineering, and Product Data Analytics.
  */
 
 export const SAMPLE_PRESETS = [
@@ -13,7 +13,7 @@ export const SAMPLE_PRESETS = [
 Denver, CO | jordan.mercer@email.com | (303) 555-0194 | linkedin.com/in/jordanmercer | github.com/jmercer-sec
 
 SUMMARY
-Detail-oriented Security Analyst with 3+ years of experience monitoring enterprise networks, triaging endpoint alerts, and automating threat investigations using Python and Splunk. Strong foundation in network defense, Active Directory hardening, and cross-functional incident coordination.
+Security Analyst with 3+ years of experience monitoring enterprise networks, triaging endpoint alerts, and automating threat investigations using Python and Splunk. Strong foundation in network defense, Active Directory hardening, and cross-functional incident coordination.
 
 EXPERIENCE
 Security Analyst | Crestline Financial Group | May 2023 – Present
@@ -71,6 +71,61 @@ Preferred Qualifications
 - CompTIA CySA+ or GIAC GCIH certification.
 
 Equal Opportunity Employer: We celebrate diversity and are committed to creating an inclusive environment without regard to race, color, religion, gender identity, sexual orientation, national origin, disability, or veteran status. Benefits include 401(k) match, medical, dental, vision, and unlimited PTO.`
+  },
+  {
+    id: 'ai-ml-engineer',
+    label: 'AI / LLM Platform Engineer (74% — AI & Cloud Tailoring)',
+    roleTag: 'AI & Cloud',
+    resumeText: `DEVON PARK
+San Francisco, CA | devon.park@email.com | (415) 555-0182 | linkedin.com/in/devonpark-ai | github.com/dpark-ml
+
+PROFESSIONAL SUMMARY
+Machine Learning Engineer with 4+ years of experience building production Python backends, semantic vector search services, and containerized inference pipelines on AWS and Kubernetes.
+
+PROFESSIONAL EXPERIENCE
+Machine Learning Engineer | Horizon Knowledge Systems | Apr 2023 – Present
+- Engineered a document semantic search pipeline using Python, FastAPI, PyTorch, and pgvector serving 65,000+ daily queries at 140ms p95 latency.
+- Implemented automated evaluation suites with pytest and Weights & Biases, reducing hallucination rates across enterprise Q&A workflows by 28%.
+- Containerized GPU inference services using Docker, Kubernetes, and Terraform on AWS, cutting autoscaling cold-start time by 42%.
+- Worked on prompt templates and chunking heuristics with Product Managers to improve retrieval recall for legal documents.
+
+Backend Software Engineer | Nimbus Cloud Labs | Jun 2021 – Mar 2023
+- Developed high-throughput REST APIs and event workers using Python, PostgreSQL, Redis, and Apache Kafka handling 4M+ daily events.
+- Built GitHub Actions CI/CD workflows and Prometheus / Grafana dashboards for 14 production microservices.
+
+EDUCATION
+Master of Science in Computer Science
+University of California, San Diego | May 2021
+
+TECHNICAL SKILLS
+Languages & Backend: Python, SQL, TypeScript, Bash, FastAPI, REST APIs, PostgreSQL, Redis, Apache Kafka
+AI & ML: Machine Learning, PyTorch, Hugging Face, Semantic Search, pgvector, Weights & Biases, Pandas, NumPy
+Cloud & DevOps: AWS, Docker, Kubernetes, Terraform, GitHub Actions, Prometheus, Grafana, Linux`,
+
+    jdText: `Job Title: Senior AI / LLM Platform Engineer
+Location: San Francisco, CA or Remote
+
+About the Team
+We are hiring a Senior AI / LLM Platform Engineer to architect scalable Retrieval-Augmented Generation (RAG) pipelines, agentic workflows, and low-latency LLM serving infrastructure.
+
+Responsibilities
+- Architect production LLMs & Generative AI services, RAG pipelines, and multi-step AI Agents using Python, FastAPI, and LangGraph.
+- Optimize low-latency model serving and MLOps pipelines using vLLM, PyTorch, Docker, and Kubernetes on AWS.
+- Manage high-dimensional indexing across Vector Databases (Qdrant, Pinecone, or pgvector) and PostgreSQL metadata stores.
+- Design rigorous LLM evaluation & guardrails frameworks to benchmark retrieval precision, groundedness, and latency.
+- Instrument distributed tracing and observability using OpenTelemetry, Prometheus, and Grafana.
+- Partner via cross-functional collaboration and technical leadership with Product and Security stakeholders.
+
+Required Qualifications
+- Bachelor's or Master's degree in Computer Science, Machine Learning, or equivalent experience.
+- 4+ years of production software and Machine Learning engineering experience in Python.
+- Hands-on experience deploying LLMs, RAG architectures, and Vector Databases in production.
+- Proficiency with PyTorch, FastAPI, Docker, Kubernetes, AWS, and CI/CD automation.
+- Experience with LLM evaluation, fine-tuning (LoRA / PEFT), or Hugging Face Transformers.
+
+Preferred Qualifications
+- Familiarity with LangGraph or LlamaIndex agent orchestration and Redis caching.
+- Experience with Terraform infrastructure as code and CKA certification.`
   },
   {
     id: 'fullstack-strong',
@@ -132,7 +187,7 @@ Bonus / Preferred
   },
   {
     id: 'data-analyst-gaps',
-    label: 'Product Data Analyst (32% — Needs Keywords & Hygiene Fixes)',
+    label: 'Product Data Analyst (33% — Needs Keywords & Hygiene Fixes)',
     roleTag: 'Data & Analytics',
     resumeText: `MARCUS VANCE
 marcus.vance@email.com

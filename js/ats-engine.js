@@ -1,11 +1,11 @@
 /**
- * Core Client-Side ATS Scoring & Diagnostic Engine
+ * Core Client-Side ATS Scoring, Vendor Simulation & Structured Profile Engine
  * Evaluates Resume vs. Job Posting across 5 industry-standard ATS pillars:
  * 1. Hard Skills & Keyword Alignment (35%)
- * 2. Role, Experience & Semantic Fit (15%)
- * 3. Soft Skills & Core Competencies (10%)
- * 4. ATS Parseability & Section Compliance (20%)
- * 5. Measurable Impact & Recruiter Readability (20%)
+ * 2. ATS Parseability & Section Compliance (20%)
+ * 3. Measurable Impact & Recruiter Readability (20%)
+ * 4. Role, Experience & Semantic Fit (15%)
+ * 5. Soft Skills & Core Competencies (10%)
  */
 
 import {
@@ -19,14 +19,14 @@ import {
   JD_BOILERPLATE_LINE_PATTERNS
 } from './taxonomy.js';
 
-function escapeRegex(str) {
+export function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**
  * Boundary-safe term matcher that handles punctuation tokens like C++, C#, .NET, Node.js, CI/CD
  */
-function buildTermRegex(term) {
+export function buildTermRegex(term) {
   const escaped = escapeRegex(term.trim()).replace(/\s+/g, '\\s+');
   const startsWord = /^[A-Za-z0-9]/.test(term.trim());
   const endsWord = /[A-Za-z0-9]$/.test(term.trim());
@@ -75,17 +75,17 @@ function splitJdPriorityZones(cleanJd) {
     if (!t) continue;
 
     if (
-      /^(?:#+\s*)?(?:preferred|nice[\s-]to[\s-]have|bonus|desired|pluses|optional|what sets you apart)\b/i.test(t) &&
-      t.length < 75
+      /^(?:#+\s*)?(?:preferred|nice[\s-]to[\s-]have|bonus|desired|pluses|optional|what sets you apart|additional qualifications)\b/i.test(t) &&
+      t.length < 80
     ) {
       currentZone = 'preferred';
       continue;
     }
     if (
-      /^(?:#+\s*)?(?:required|requirements|minimum qualifications|basic qualifications|must[\s-]have|what you['’]ll bring|what we['’]re looking for|responsibilities|what you will do|key qualifications)\b/i.test(
+      /^(?:#+\s*)?(?:required|requirements|minimum qualifications|basic qualifications|must[\s-]have|what you['’]ll bring|what we['’]re looking for|responsibilities|what you will do|key qualifications|core skills)\b/i.test(
         t
       ) &&
-      t.length < 80
+      t.length < 85
     ) {
       currentZone = 'required';
       continue;
@@ -112,7 +112,12 @@ function splitJdPriorityZones(cleanJd) {
  */
 function findContextSnippet(lines, regexList) {
   for (const line of lines) {
-    if (regexList.some((rx) => { rx.lastIndex = 0; return rx.test(line); })) {
+    if (
+      regexList.some((rx) => {
+        rx.lastIndex = 0;
+        return rx.test(line);
+      })
+    ) {
       const cleaned = line.replace(/^[-•*▪‣◦\d.)\s]+/, '').trim();
       return cleaned.length > 145 ? `${cleaned.slice(0, 142)}...` : cleaned;
     }
@@ -121,17 +126,16 @@ function findContextSnippet(lines, regexList) {
 }
 
 /**
- * Dynamic extractor for niche / specialized domain terms (acronyms, technical frameworks, standards)
- * present in the JD that aren't in the curated static dictionary.
+ * Dynamic extractor for niche / specialized technical frameworks, libraries, protocols,
+ * and standards present in the JD that aren't in the curated static dictionary.
  */
 function extractDynamicDomainKeywords(cleanJd, alreadyMatchedAliases, targetTitle = '') {
   const dynamicTerms = new Map();
 
-  // Build sub-token exclusion set from already matched taxonomy terms and job title
   const coveredTokens = new Set();
   for (const alias of alreadyMatchedAliases) {
     coveredTokens.add(alias.toLowerCase());
-    for (const part of alias.toLowerCase().split(/[^a-z0-9+#]+/)) {
+    for (const part of alias.toLowerCase().split(/[^a-z0-9+#.]+/)) {
       if (part.length >= 2) coveredTokens.add(part);
     }
   }
@@ -139,16 +143,20 @@ function extractDynamicDomainKeywords(cleanJd, alreadyMatchedAliases, targetTitl
     if (part.length >= 2) coveredTokens.add(part);
   }
 
-  // 1. Capture uppercase technical acronyms / CamelCase tools (e.g., SolidWorks, HL7, FHIR, SCADA, MATLAB, VHDL, ANSYS, RevPAR)
-  const acronymAndCamelMatches = cleanJd.match(
-    /\b(?:[A-Z]{2,6}(?:[-/][A-Z0-9]{1,5})?|[A-Z][a-z]+[A-Z][A-Za-z0-9+.#]*)\b/g
-  ) || [];
+  for (const cert of CERTIFICATIONS_LIST) {
+    if (cert.patterns.some((p) => p.test(cleanJd))) {
+      for (const part of cert.canonical.toLowerCase().split(/[^a-z0-9+#]+/)) {
+        if (part.length >= 2) coveredTokens.add(part);
+      }
+    }
+  }
 
   const ignoredAcronyms = new Set([
     'THE', 'AND', 'FOR', 'WITH', 'YOU', 'OUR', 'ARE', 'THIS', 'THAT', 'FROM', 'WILL', 'HAVE',
     'YOUR', 'WORK', 'TEAM', 'ROLE', 'MUST', 'PLUS', 'FULL', 'TIME', 'PART', 'YEAR', 'DAYS',
-    'EEO', 'USA', 'USD', 'PTO', 'FAQ', 'LLC', 'INC', 'CORP', 'CEO', 'CTO', 'CFO', 'VP', 'HR',
-    'BA', 'BS', 'MS', 'MA', 'MBA', 'PHD', 'II', 'III', 'IV', 'IT', 'QA', 'PR'
+    'EEO', 'USA', 'USD', 'PTO', 'FAQ', 'LLC', 'INC', 'CORP', 'CEO', 'CTO', 'CFO', 'CISO', 'VP', 'HR',
+    'BA', 'BS', 'MS', 'MA', 'MBA', 'PHD', 'II', 'III', 'IV', 'IT', 'QA', 'PR', 'EST', 'PST', 'UTC',
+    'HYBRID', 'REMOTE', 'ONSITE', 'OVERVIEW', 'SUMMARY', 'ABOUT'
   ]);
 
   const genericRoleWords = new Set([
@@ -156,21 +164,82 @@ function extractDynamicDomainKeywords(cleanJd, alreadyMatchedAliases, targetTitl
     'specialist', 'director', 'coordinator', 'architect', 'consultant', 'associate', 'senior',
     'junior', 'principal', 'staff', 'lead', 'operations', 'product', 'business', 'technical',
     'software', 'systems', 'system', 'enterprise', 'corporate', 'solutions', 'services', 'hybrid',
-    'qualifications', 'responsibilities', 'overview', 'summary', 'location', 'title', 'department'
+    'qualifications', 'responsibilities', 'overview', 'summary', 'location', 'title', 'department',
+    'computer', 'science', 'information', 'technology', 'security', 'cybersecurity', 'cyber', 'defense',
+    'analytics', 'intelligence', 'quantitative', 'statistics', 'economics', 'mathematics', 'minimum',
+    'preferred', 'required', 'experience', 'proficient', 'proficiency', 'familiarity', 'working',
+    'hands', 'bachelor', 'master', 'doctorate', 'university', 'college', 'platform', 'platforms',
+    'infrastructure', 'environment', 'environments', 'application', 'applications', 'modern',
+    'scalable', 'reliable', 'proactive', 'seeking', 'join', 'group', 'company', 'customer',
+    'denver', 'seattle', 'austin', 'boston', 'chicago', 'atlanta', 'new', 'york', 'san', 'francisco'
   ]);
 
-  for (const raw of acronymAndCamelMatches) {
-    const norm = raw.trim();
+  const registerCandidate = (rawTerm, scoreBoost = 1, category = 'Technical Tool') => {
+    const norm = rawTerm.replace(/^[,.;:()[\]\s]+|[,.;:()[\]\s]+$/g, '').trim();
     const lower = norm.toLowerCase();
-    if (norm.length < 3 || ignoredAcronyms.has(norm.toUpperCase())) continue;
-    if (STOPWORDS.has(lower) || coveredTokens.has(lower) || genericRoleWords.has(lower)) continue;
+    if (norm.length < 3 || norm.length > 32) return;
+    if (ignoredAcronyms.has(norm.toUpperCase())) return;
+    if (STOPWORDS.has(lower) || coveredTokens.has(lower) || genericRoleWords.has(lower)) return;
+    if (/^(?:https?|www|\d+|pdf|docx|txt)$/i.test(norm)) return;
 
-    const entry = dynamicTerms.get(lower) || { term: norm, count: 0 };
-    entry.count += 1;
-    dynamicTerms.set(lower, entry);
+    const subParts = lower.split(/[^a-z0-9+#.]+/).filter((p) => p.length >= 2);
+    if (subParts.length > 0 && subParts.every((p) => coveredTokens.has(p) || genericRoleWords.has(p))) {
+      return;
+    }
+
+    const existing = dynamicTerms.get(lower) || {
+      term: norm,
+      score: 0,
+      category
+    };
+    existing.score += scoreBoost;
+    dynamicTerms.set(lower, existing);
+  };
+
+  // 1. Unmistakable technical morphology (CamelCase, interior capitals, dotted frameworks, technical specs)
+  //    Examples: SolidWorks, CrowdSec, ClickUp, eBPF, Tailscale-style specs, Chart.js, Hono.js, ISO-27005, RFC 8446
+  const camelAndMixedMatches =
+    cleanJd.match(/\b(?:[a-z][A-Z][A-Za-z0-9+.#-]*|[A-Z][a-z]+[A-Z][A-Za-z0-9+.#-]*)\b/g) || [];
+  for (const m of camelAndMixedMatches) {
+    registerCandidate(m, 2, 'Framework / Tool');
   }
 
-  // 2. Capture repeated domain noun-bigrams in requirement lines (appearing >= 2 times)
+  const dottedFrameworkMatches =
+    cleanJd.match(/\b[A-Za-z][A-Za-z0-9-]{1,20}\.(?:js|ts|py|rs|io|ai|sh|css|net)\b/g) || [];
+  for (const m of dottedFrameworkMatches) {
+    if (!/\b(?:github|linkedin|gitlab|bitbucket)\./i.test(m)) {
+      registerCandidate(m, 2, 'Framework / Library');
+      coveredTokens.add(m.split('.')[0].toLowerCase());
+    }
+  }
+
+  // 2. Uppercase technical acronyms & hyphenated standards (e.g., SCADA, FHIR, HL7, VHDL, ANSYS, SASE, ZTNA)
+  const acronymMatches =
+    cleanJd.match(/\b[A-Z]{2,6}(?:[-/][A-Z0-9]{1,5})?\b/g) || [];
+  for (const raw of acronymMatches) {
+    registerCandidate(raw, 1, 'Domain Standard');
+  }
+
+  // 3. Single-mention Proper-Noun Tools inside explicit requirement & parenthetical tool clauses
+  //    e.g., "Experience with Keycloak, Temporal, or Backstage", "(e.g., Osquery, Falco, Cilium)"
+  const clauseRegex =
+    /(?:experience\s+(?:with|in|using)|proficiency\s+(?:with|in)|proficient\s+in|familiarity\s+with|working\s+knowledge\s+of|hands-on\s+with|tools?\s+(?:such\s+as|like)|e\.g\.?,?|including)\s+([^.;\n]{3,95})/gi;
+  let cm;
+  while ((cm = clauseRegex.exec(cleanJd)) !== null) {
+    const clause = cm[1];
+    // Extract capitalized proper-noun tokens (1 or 2 words, e.g. "Keycloak", "Falco", "Apache NiFi")
+    const properTokens =
+      clause.match(/\b[A-Z][A-Za-z0-9+#.-]{2,22}(?:\s+[A-Z][A-Za-z0-9+#.-]{1,18})?\b/g) || [];
+    for (const tok of properTokens) {
+      const parts = tok.split(/\s+/);
+      if (parts.some((p) => STOPWORDS.has(p.toLowerCase()) || genericRoleWords.has(p.toLowerCase()))) {
+        continue;
+      }
+      registerCandidate(tok, 2, 'Technical Tool');
+    }
+  }
+
+  // 4. Repeated domain noun-bigrams (>= 2 occurrences)
   const words = cleanJd
     .replace(/[^A-Za-z0-9+#./-\s]/g, ' ')
     .split(/\s+/)
@@ -192,23 +261,28 @@ function extractDynamicDomainKeywords(cleanJd, alreadyMatchedAliases, targetTitl
 
   const results = [];
 
-  for (const [lower, info] of dynamicTerms.entries()) {
-    if (info.count >= 2) {
-      results.push({
-        canonical: info.term,
-        category: 'Domain Term',
-        aliases: [lower]
-      });
-      coveredTokens.add(lower);
-    }
+  const rankedDynamic = [...dynamicTerms.entries()]
+    .filter(([, info]) => info.score >= 2)
+    .sort((a, b) => b[1].score - a[1].score)
+    .slice(0, 8);
+
+  for (const [lower, info] of rankedDynamic) {
+    results.push({
+      canonical: info.term,
+      category: info.category,
+      aliases: [lower]
+    });
+    coveredTokens.add(lower);
   }
 
   const sortedBigrams = [...bigramCounts.entries()]
     .filter(([, count]) => count >= 2)
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 6);
+    .slice(0, 5);
 
   for (const [bg] of sortedBigrams) {
+    const [p1, p2] = bg.split(' ');
+    if (coveredTokens.has(p1) || coveredTokens.has(p2)) continue;
     const titleCased = bg
       .split(' ')
       .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
@@ -276,7 +350,6 @@ function computeCosineSimilarity(resumeText, jdText) {
   let normB = 0;
 
   for (const term of vocab) {
-    // Sublinear TF scaling (1 + ln(tf)) prevents boilerplate repetition from skewing similarity
     const a = resFreq.has(term) ? 1 + Math.log(resFreq.get(term)) : 0;
     const b = jdFreq.has(term) ? 1 + Math.log(jdFreq.get(term)) : 0;
     dot += a * b;
@@ -288,20 +361,20 @@ function computeCosineSimilarity(resumeText, jdText) {
   return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
+export const SECTION_HEADING_PATTERNS = {
+  summary: /^(?:professional\s+summary|executive\s+summary|technical\s+summary|summary|profile|objective|career\s+objective|about\s+me)\s*:?$/i,
+  experience: /^(?:work\s+experience|professional\s+experience|experience|employment\s+history|career\s+history|relevant\s+experience|work\s+history|industry\s+experience)\s*:?$/i,
+  education: /^(?:education|academic\s+background|academics|education\s*&\s*training)\s*:?$/i,
+  skills: /^(?:technical\s+skills|core\s+competencies|skills|skills\s*&\s*technologies|technologies|tools|tools\s*&\s*technologies|areas\s+of\s+expertise|skills\s*&\s*certifications)\s*:?$/i,
+  projects: /^(?:projects|technical\s+projects|selected\s+projects|personal\s+projects|academic\s+projects|key\s+projects|engineering\s+projects)\s*:?$/i,
+  certifications: /^(?:certifications|licenses\s*&\s*certifications|certifications\s*&\s*training|credentials|security\s+clearances?\s*&\s*certifications)\s*:?$/i
+};
+
 /**
  * Segment resume into recognized ATS sections and extract individual bullet lines.
  */
-function parseResumeStructure(resumeText) {
+export function parseResumeStructure(resumeText) {
   const lines = (resumeText || '').split(/\r?\n/);
-
-  const sectionPatterns = {
-    summary: /^(?:professional\s+summary|executive\s+summary|summary|profile|objective|career\s+objective|about\s+me)\s*:?$/i,
-    experience: /^(?:work\s+experience|professional\s+experience|experience|employment\s+history|career\s+history|relevant\s+experience|work\s+history)\s*:?$/i,
-    education: /^(?:education|academic\s+background|academics|education\s*&\s*training)\s*:?$/i,
-    skills: /^(?:technical\s+skills|core\s+competencies|skills|skills\s*&\s*technologies|technologies|areas\s+of\s+expertise|skills\s*&\s*certifications)\s*:?$/i,
-    projects: /^(?:projects|technical\s+projects|selected\s+projects|personal\s+projects|academic\s+projects|key\s+projects)\s*:?$/i,
-    certifications: /^(?:certifications|licenses\s*&\s*certifications|certifications\s*&\s*training|credentials)\s*:?$/i
-  };
 
   const sections = {
     header: [],
@@ -315,18 +388,18 @@ function parseResumeStructure(resumeText) {
   };
 
   const detectedHeadings = {};
+  const unmappedHeadings = [];
   let currentSection = 'header';
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    // Normalize potential decorative heading characters
     const cleanHeadingCandidate = trimmed.replace(/^[-—–=_#*|\s]+|[-—–=_#*|\s:]+$/g, '').trim();
     let matchedSection = null;
 
-    if (cleanHeadingCandidate.length <= 45) {
-      for (const [secKey, pat] of Object.entries(sectionPatterns)) {
+    if (cleanHeadingCandidate.length >= 3 && cleanHeadingCandidate.length <= 48) {
+      for (const [secKey, pat] of Object.entries(SECTION_HEADING_PATTERNS)) {
         if (pat.test(cleanHeadingCandidate)) {
           matchedSection = secKey;
           if (!detectedHeadings[secKey]) {
@@ -339,17 +412,29 @@ function parseResumeStructure(resumeText) {
 
     if (matchedSection) {
       currentSection = matchedSection;
-      // Also check combined headings like "Skills & Certifications"
       if (/skills\s*&\s*certifications/i.test(cleanHeadingCandidate)) {
         detectedHeadings.certifications = cleanHeadingCandidate;
       }
       continue;
     }
 
+    // Detect likely custom all-caps section headings that standard ATS dictionaries don't map
+    if (
+      currentSection !== 'header' &&
+      cleanHeadingCandidate.length >= 4 &&
+      cleanHeadingCandidate.length <= 34 &&
+      /^[A-Z][A-Z\s&/]+$/.test(cleanHeadingCandidate) &&
+      !/\b(?:19|20)\d{2}\b/.test(cleanHeadingCandidate) &&
+      !cleanHeadingCandidate.includes('|')
+    ) {
+      unmappedHeadings.push(cleanHeadingCandidate);
+      currentSection = 'other';
+      continue;
+    }
+
     sections[currentSection].push(trimmed);
   }
 
-  // Extract experience & project bullets
   const bulletSources = [...sections.experience, ...sections.projects];
   const explicitBulletRegex = /^(?:[-•*▪‣◦▸▹►–—]|\d+\.)\s+(.+)/;
   const bullets = [];
@@ -363,12 +448,10 @@ function parseResumeStructure(resumeText) {
       !/\b(?:19|20)\d{2}\b/.test(line) &&
       STRONG_ACTION_VERBS.has(line.split(/\s+/)[0].toLowerCase().replace(/[^a-z-]/g, ''))
     ) {
-      // Also catch clean PDF-extracted action-verb lines where bullet glyph was stripped
       bullets.push(line);
     }
   }
 
-  // Fallback if resume didn't use standard headings: scan whole text for bullet lines
   if (bullets.length === 0) {
     for (const rawLine of lines) {
       const m = rawLine.trim().match(explicitBulletRegex);
@@ -378,7 +461,7 @@ function parseResumeStructure(resumeText) {
     }
   }
 
-  return { sections, detectedHeadings, bullets };
+  return { sections, detectedHeadings, unmappedHeadings, bullets };
 }
 
 /**
@@ -391,15 +474,13 @@ function extractTargetJobTitle(cleanJd) {
     .filter(Boolean);
   if (!lines.length) return '';
 
-  // Check explicit "Job Title: ..." or "Role: ..."
   for (const line of lines.slice(0, 12)) {
     const explicit = line.match(/^(?:job\s+title|position|role|title)\s*:\s*(.+)$/i);
     if (explicit && explicit[1].trim().length <= 70) {
-      return explicit[1].trim().replace(/\s*[-|–—]\s*(?:remote|hybrid|onsite).*$/i, '');
+      return explicit[1].trim().replace(/\s*[-|–—(]\s*(?:remote|hybrid|onsite|on-site).*$/i, '').trim();
     }
   }
 
-  // Otherwise use first concise line that looks like a job title
   const roleNouns =
     /\b(?:engineer|developer|analyst|manager|architect|specialist|designer|scientist|consultant|administrator|director|coordinator|lead|intern|associate|officer|technician|researcher|accountant|strategist|operator)\b/i;
 
@@ -416,65 +497,113 @@ function extractTargetJobTitle(cleanJd) {
   return lines[0].length <= 65 ? lines[0].replace(/^#+\s*/, '').trim() : '';
 }
 
+const MONTH_INDEX_MAP = {
+  jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
+  may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7,
+  sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11
+};
+
+const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * Parse single line or block for an employment date span
+ */
+export function parseDateRangeFromLine(line, currentMonths) {
+  const monthRangeRx =
+    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+((?:19|20)\d{2})\s*(?:[-–—]|to)\s*(?:(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+((?:19|20)\d{2})|(Present|Current|Now))\b/i;
+
+  const slashRangeRx =
+    /\b(0?[1-9]|1[0-2])\/((?:19|20)\d{2})\s*(?:[-–—]|to)\s*(?:(0?[1-9]|1[0-2])\/((?:19|20)\d{2})|(Present|Current|Now))\b/i;
+
+  const yearOnlyRangeRx =
+    /(?<![/\w])((?:19|20)\d{2})\s*(?:[-–—]|to)\s*((?:19|20)\d{2}|Present|Current|Now)(?![/\w])/i;
+
+  let m = line.match(monthRangeRx);
+  if (m) {
+    const start = parseInt(m[2], 10) * 12 + (MONTH_INDEX_MAP[m[1].toLowerCase()] ?? 0);
+    const isCurrent = Boolean(m[5]);
+    const end = isCurrent
+      ? currentMonths
+      : parseInt(m[4], 10) * 12 + (MONTH_INDEX_MAP[m[3].toLowerCase()] ?? 0);
+    return {
+      raw: m[0],
+      style: 'month-year',
+      start: Math.min(start, currentMonths),
+      end: Math.min(Math.max(start, end), currentMonths),
+      isCurrent
+    };
+  }
+
+  m = line.match(slashRangeRx);
+  if (m) {
+    const start = parseInt(m[2], 10) * 12 + (parseInt(m[1], 10) - 1);
+    const isCurrent = Boolean(m[5]);
+    const end = isCurrent
+      ? currentMonths
+      : parseInt(m[4], 10) * 12 + (parseInt(m[3], 10) - 1);
+    return {
+      raw: m[0],
+      style: 'numeric-slash',
+      start: Math.min(start, currentMonths),
+      end: Math.min(Math.max(start, end), currentMonths),
+      isCurrent
+    };
+  }
+
+  m = line.match(yearOnlyRangeRx);
+  if (m) {
+    const start = parseInt(m[1], 10) * 12;
+    const isCurrent = /present|current|now/i.test(m[2]);
+    const end = isCurrent ? currentMonths : parseInt(m[2], 10) * 12 + 6;
+    return {
+      raw: m[0],
+      style: 'year-only',
+      start: Math.min(start, currentMonths),
+      end: Math.min(Math.max(start, end), currentMonths),
+      isCurrent
+    };
+  }
+
+  return null;
+}
+
+function formatDurationMonths(monthsCount) {
+  const m = Math.max(1, monthsCount);
+  const yrs = Math.floor(m / 12);
+  const rem = m % 12;
+  if (yrs > 0 && rem > 0) return `${yrs} yr${yrs > 1 ? 's' : ''} ${rem} mo${rem > 1 ? 's' : ''}`;
+  if (yrs > 0) return `${yrs} yr${yrs > 1 ? 's' : ''}`;
+  return `${rem} mo${rem > 1 ? 's' : ''}`;
+}
+
+function formatMonthIndex(idx) {
+  const yr = Math.floor(idx / 12);
+  const mo = idx % 12;
+  return `${MONTH_NAMES_SHORT[mo]} ${yr}`;
+}
+
 /**
  * Parse employment date ranges in resume to estimate years of experience and date consistency
  */
 function analyzeDatesAndExperience(resumeText, experienceLines) {
-  const monthMap = {
-    jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
-    may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7,
-    sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11
-  };
-
   const now = new Date();
   const currentMonths = now.getFullYear() * 12 + now.getMonth();
-
-  const textToScan = experienceLines.length >= 2 ? experienceLines.join('\n') : resumeText;
-
-  // Match Month YYYY - Month YYYY / Present OR MM/YYYY - MM/YYYY / Present OR YYYY - YYYY
-  const monthRangeRx =
-    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+((?:19|20)\d{2})\s*(?:[-–—]|to)\s*(?:(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+((?:19|20)\d{2})|(Present|Current|Now))\b/gi;
-
-  const slashRangeRx =
-    /\b(0?[1-9]|1[0-2])\/((?:19|20)\d{2})\s*(?:[-–—]|to)\s*(?:(0?[1-9]|1[0-2])\/((?:19|20)\d{2})|(Present|Current|Now))\b/gi;
-
-  const yearOnlyRangeRx =
-    /(?<![/\w])((?:19|20)\d{2})\s*(?:[-–—]|to)\s*((?:19|20)\d{2}|Present|Current|Now)(?![/\w])/gi;
+  const linesToScan = experienceLines.length >= 2 ? experienceLines : resumeText.split(/\r?\n/);
 
   const intervals = [];
   const stylesUsed = new Set();
 
-  let m;
-  while ((m = monthRangeRx.exec(textToScan)) !== null) {
-    stylesUsed.add('month-year');
-    const start = parseInt(m[2], 10) * 12 + (monthMap[m[1].toLowerCase()] ?? 0);
-    const end = m[5]
-      ? currentMonths
-      : parseInt(m[4], 10) * 12 + (monthMap[m[3].toLowerCase()] ?? 0);
-    if (end >= start) intervals.push([start, Math.min(end, currentMonths)]);
-  }
-
-  while ((m = slashRangeRx.exec(textToScan)) !== null) {
-    stylesUsed.add('numeric-slash');
-    const start = parseInt(m[2], 10) * 12 + (parseInt(m[1], 10) - 1);
-    const end = m[5]
-      ? currentMonths
-      : parseInt(m[4], 10) * 12 + (parseInt(m[3], 10) - 1);
-    if (end >= start) intervals.push([start, Math.min(end, currentMonths)]);
-  }
-
-  if (intervals.length === 0) {
-    while ((m = yearOnlyRangeRx.exec(textToScan)) !== null) {
-      stylesUsed.add('year-only');
-      const start = parseInt(m[1], 10) * 12;
-      const end = /present|current|now/i.test(m[2])
-        ? currentMonths
-        : parseInt(m[2], 10) * 12 + 6;
-      if (end >= start) intervals.push([start, Math.min(end, currentMonths)]);
+  for (const line of linesToScan) {
+    const parsed = parseDateRangeFromLine(line, currentMonths);
+    if (parsed && parsed.end >= parsed.start) {
+      stylesUsed.add(parsed.style);
+      intervals.push([parsed.start, parsed.end]);
     }
   }
 
-  // Merge overlapping month intervals
+  const nonYearStyles = [...stylesUsed].filter((s) => s !== 'year-only');
+  const hasMixedPrecision = stylesUsed.has('year-only') && nonYearStyles.length > 0;
+
   intervals.sort((a, b) => a[0] - b[0]);
   const merged = [];
   for (const iv of intervals) {
@@ -488,7 +617,6 @@ function analyzeDatesAndExperience(resumeText, experienceLines) {
   const totalMonths = merged.reduce((acc, [s, e]) => acc + Math.max(1, e - s + 1), 0);
   let estimatedYears = Math.round((totalMonths / 12) * 10) / 10;
 
-  // Also check explicit "X+ years of experience" in resume summary
   const explicitResYears = resumeText.match(/\b(\d{1,2})\+?\s*years?\s+of\s+(?:\w+\s+){0,2}experience\b/i);
   if (explicitResYears) {
     estimatedYears = Math.max(estimatedYears, parseInt(explicitResYears[1], 10));
@@ -497,7 +625,7 @@ function analyzeDatesAndExperience(resumeText, experienceLines) {
   return {
     rangeCount: intervals.length,
     stylesUsed: [...stylesUsed],
-    isConsistentFormat: stylesUsed.size <= 1 && !stylesUsed.has('year-only'),
+    isConsistentFormat: stylesUsed.size === 1 && !stylesUsed.has('year-only') && !hasMixedPrecision,
     hasYearOnlyDates: stylesUsed.has('year-only'),
     estimatedYears
   };
@@ -518,7 +646,7 @@ function extractJdQualifications(cleanJd) {
 
   let requiredDegree = null;
   if (/\b(?:ph\.?d\.?|doctorate)\b/i.test(cleanJd)) {
-    requiredDegree = { level: 3, label: "Doctorate / Ph.D." };
+    requiredDegree = { level: 3, label: 'Doctorate / Ph.D.' };
   } else if (/\b(?:master['’]?s|m\.s\.|m\.a\.|mba)\b/i.test(cleanJd) && !/master['’]?s\s+preferred/i.test(cleanJd)) {
     requiredDegree = { level: 2, label: "Master's Degree" };
   } else if (/\b(?:bachelor['’]?s|b\.s\.|b\.a\.|bs\/ba|undergraduate degree|four-year degree)\b/i.test(cleanJd)) {
@@ -549,6 +677,357 @@ function detectResumeDegreeLevel(resumeText) {
 }
 
 /**
+ * Construct the simulated enterprise ATS database ingestion record ("What the ATS Sees")
+ */
+function buildStructuredAtsProfile({
+  resumeText,
+  meta,
+  sections,
+  detectedHeadings,
+  unmappedHeadings,
+  jdHardSkills,
+  metricRx
+}) {
+  const now = new Date();
+  const currentMonths = now.getFullYear() * 12 + now.getMonth();
+
+  // 1. Candidate Identity & Contact Extraction
+  const emailMatch = resumeText.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  const phoneMatch = resumeText.match(/(?:\+?1[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)\d{3}[-.\s]?\d{4}/);
+  const locationMatch =
+    resumeText
+      .slice(0, 650)
+      .match(
+        /\b([A-Z][a-zA-Z. ]{1,22},\s*(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC|USA|UK|Canada))\b/
+      ) || resumeText.slice(0, 350).match(/\b(Remote(?:\s*[-/]\s*[A-Z]{2,3})?)\b/i);
+
+  const resumeWithoutEmails = resumeText.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, ' ');
+  const linkMatches = [
+    ...new Set(
+      (
+        resumeWithoutEmails.match(
+          /(?:https?:\/\/)?(?:www\.)?(?:linkedin\.com\/in\/[A-Za-z0-9_-]+|github\.com\/[A-Za-z0-9_.-]+|[a-z0-9-]+\.(?:dev|io|me|app)\b(?:\/[A-Za-z0-9_./-]*)?)/gi
+        ) || []
+      ).map((u) => u.replace(/[.,;)]+$/, ''))
+    )
+  ];
+
+  // Candidate Full Name: first concise header line without @, digits, or URLs
+  let candidateName = null;
+  let candidateHeadline = null;
+  for (const hLine of sections.header.slice(0, 5)) {
+    const clean = hLine.split(/[|•·]/)[0].trim();
+    if (
+      !candidateName &&
+      clean.length >= 3 &&
+      clean.length <= 46 &&
+      !/[@\d]/.test(clean) &&
+      !/https?:|linkedin\.com|github\.com/i.test(clean)
+    ) {
+      candidateName = clean;
+      const restParts = hLine
+        .split(/[|•·]/)
+        .slice(1)
+        .map((s) => s.trim())
+        .filter((s) => s && !/[@\d]/.test(s) && !/linkedin|github|\.com|\.io|\.dev/i.test(s));
+      if (restParts.length > 0 && restParts[0].length <= 55) {
+        candidateHeadline = restParts[0];
+      }
+      continue;
+    }
+
+    if (
+      candidateName &&
+      !candidateHeadline &&
+      hLine.length <= 75 &&
+      !/[@\d]/.test(hLine) &&
+      !/linkedin|github|\.com|\.io|\.dev/i.test(hLine)
+    ) {
+      candidateHeadline = hLine.trim();
+    }
+  }
+
+  const layoutHazards = [];
+  if (meta.isScannedOrEmpty) layoutHazards.push('Scanned/image PDF without selectable text layer');
+  if (meta.headerFooterContactTrap) layoutHazards.push('Contact details trapped in DOCX page header/footer');
+  if (meta.textBoxesDetected > 0) layoutHazards.push(`${meta.textBoxesDetected} floating Word text box(es) (<w:txbxContent>)`);
+  if (meta.tablesDetected > 0) layoutHazards.push(`${meta.tablesDetected} table structure(s) (<w:tbl>)`);
+  if (meta.multiColumnDetected && meta.tablesDetected === 0) layoutHazards.push('Multi-column spatial reading-order hazard');
+  if (meta.hasGarbledGlyphs) layoutHazards.push('Unmapped icon-font / private-use Unicode glyphs');
+
+  // 2. Parse Work Experience into Discrete Role Entries
+  const bulletLineRx = /^(?:[-•*▪‣◦▸▹►–—]|\d+\.)\s+(.+)/;
+  const workRoles = [];
+  let activeRole = null;
+
+  const expLines = sections.experience;
+  for (let i = 0; i < expLines.length; i++) {
+    const line = expLines[i];
+    const bulletMatch = line.match(bulletLineRx);
+
+    if (bulletMatch) {
+      if (!activeRole) {
+        activeRole = {
+          title: 'Unlabeled Role Entry',
+          company: 'Unspecified Employer',
+          location: '',
+          dateRaw: 'Dates Not Detected',
+          dateParsed: null,
+          bullets: []
+        };
+        workRoles.push(activeRole);
+      }
+      activeRole.bullets.push(bulletMatch[1].trim());
+      continue;
+    }
+
+    const lineDate = parseDateRangeFromLine(line, currentMonths);
+    const nextLine = i + 1 < expLines.length ? expLines[i + 1] : '';
+    const nextIsBullet = bulletLineRx.test(nextLine);
+    const nextDate = !lineDate && !nextIsBullet ? parseDateRangeFromLine(nextLine, currentMonths) : null;
+
+    if (lineDate) {
+      // Single-line role header containing dates, e.g. "Security Analyst | Crestline Financial | May 2023 – Present"
+      const stripped = line
+        .replace(lineDate.raw, '')
+        .replace(/\(\s*\)/g, '')
+        .replace(/^[\s|•·,–—-]+|[\s|•·,–—-]+$/g, '')
+        .trim();
+
+      const segments = stripped
+        .split(/\s*(?:\||•|·|—|–|\bat\b)\s*/)
+        .map((s) => s.replace(/^[-,\s]+|[-,\s]+$/g, '').trim())
+        .filter(Boolean);
+
+      activeRole = {
+        title: segments[0] || 'Role Title Not Isolated',
+        company: segments[1] || 'Employer Not Isolated',
+        location: segments[2] || '',
+        dateRaw: lineDate.raw,
+        dateParsed: lineDate,
+        bullets: []
+      };
+      workRoles.push(activeRole);
+    } else if (nextDate) {
+      // Two-line role header where line 1 is Title | Company and line 2 has Dates
+      const segments = line
+        .split(/\s*(?:\||•|·|—|–|,)\s*/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const locFromNext = nextLine
+        .replace(nextDate.raw, '')
+        .replace(/^[\s|•·,–—-]+|[\s|•·,–—-]+$/g, '')
+        .trim();
+
+      activeRole = {
+        title: segments[0] || line,
+        company: segments[1] || locFromNext || 'Employer Not Isolated',
+        location: segments[2] || (segments[1] ? locFromNext : ''),
+        dateRaw: nextDate.raw,
+        dateParsed: nextDate,
+        bullets: []
+      };
+      workRoles.push(activeRole);
+      i += 1; // consume date line
+    } else if (
+      line.split(/\s+/).length >= 8 &&
+      activeRole &&
+      STRONG_ACTION_VERBS.has(line.split(/\s+/)[0].toLowerCase().replace(/[^a-z-]/g, ''))
+    ) {
+      activeRole.bullets.push(line);
+    } else if (line.includes('|') && line.length <= 90) {
+      const segments = line.split('|').map((s) => s.trim()).filter(Boolean);
+      activeRole = {
+        title: segments[0] || line,
+        company: segments[1] || 'Unspecified Employer',
+        location: segments[2] || '',
+        dateRaw: 'Dates Missing',
+        dateParsed: null,
+        bullets: []
+      };
+      workRoles.push(activeRole);
+    } else if (activeRole && activeRole.bullets.length > 0) {
+      // Wrapped continuation of previous bullet
+      activeRole.bullets[activeRole.bullets.length - 1] += ` ${line}`;
+    }
+  }
+
+  // Enrich each role with duration, quantified count, and matched JD skills
+  const matchedHardSkills = jdHardSkills.filter((sk) => sk.matched);
+  const enrichedRoles = workRoles.map((role) => {
+    const roleText = `${role.title}\n${role.bullets.join('\n')}`;
+    const durationMonths = role.dateParsed
+      ? Math.max(1, role.dateParsed.end - role.dateParsed.start + 1)
+      : null;
+
+    const skillsInRole = matchedHardSkills
+      .filter((sk) =>
+        sk.resumeFormsUsed.some((alias) => countRegexMatches(roleText, buildTermRegex(alias)) > 0)
+      )
+      .map((sk) => sk.canonical);
+
+    const quantifiedBullets = role.bullets.filter((b) => metricRx.test(b)).length;
+
+    return {
+      title: role.title,
+      company: role.company,
+      location: role.location,
+      dateLabel: role.dateRaw,
+      dateStyle: role.dateParsed ? role.dateParsed.style : 'missing',
+      startMonthIdx: role.dateParsed ? role.dateParsed.start : null,
+      endMonthIdx: role.dateParsed ? role.dateParsed.end : null,
+      isCurrent: role.dateParsed ? role.dateParsed.isCurrent : false,
+      durationLabel: durationMonths ? formatDurationMonths(durationMonths) : 'Unknown tenure',
+      bulletCount: role.bullets.length,
+      quantifiedBullets,
+      skillsDemonstrated: skillsInRole,
+      sampleBullets: role.bullets.slice(0, 3)
+    };
+  });
+
+  // 3. Chronology & Timeline Diagnostics (Gaps, Overlaps, Missing Month Precision, Reverse-Chrono Check)
+  const chronologyAlerts = [];
+  const datedRoles = enrichedRoles.filter((r) => r.startMonthIdx !== null && r.endMonthIdx !== null);
+
+  // Check reverse chronological order as written on resume
+  for (let i = 0; i < datedRoles.length - 1; i++) {
+    if (datedRoles[i].endMonthIdx + 1 < datedRoles[i + 1].endMonthIdx) {
+      chronologyAlerts.push({
+        severity: 'warn',
+        text: `Non-reverse-chronological order: "${datedRoles[i].title}" appears above a more recent role ("${datedRoles[i + 1].title}").`
+      });
+      break;
+    }
+  }
+
+  // Sort oldest -> newest to inspect gaps and concurrent overlaps
+  const chronoSorted = [...datedRoles].sort((a, b) => a.startMonthIdx - b.startMonthIdx);
+  for (let i = 0; i < chronoSorted.length - 1; i++) {
+    const earlier = chronoSorted[i];
+    const later = chronoSorted[i + 1];
+    const gapMonths = later.startMonthIdx - earlier.endMonthIdx - 1;
+
+    if (gapMonths >= 4) {
+      chronologyAlerts.push({
+        severity: 'warn',
+        text: `${gapMonths}-month employment gap detected between "${earlier.title}" (ended ${formatMonthIndex(earlier.endMonthIdx)}) and "${later.title}" (started ${formatMonthIndex(later.startMonthIdx)}).`
+      });
+    } else if (later.startMonthIdx < earlier.endMonthIdx) {
+      chronologyAlerts.push({
+        severity: 'info',
+        text: `Concurrent / overlapping dates between "${earlier.title}" and "${later.title}".`
+      });
+    }
+  }
+
+  for (const r of enrichedRoles) {
+    if (r.dateStyle === 'year-only') {
+      chronologyAlerts.push({
+        severity: 'warn',
+        text: `Year-only dates on "${r.title}" (${r.dateLabel}) — Workday and iCIMS require Month + Year to calculate exact tenure.`
+      });
+    } else if (r.dateStyle === 'missing') {
+      chronologyAlerts.push({
+        severity: 'fail',
+        text: `Missing machine-readable dates on "${r.title}" — ATS parsers may drop this role from total experience years.`
+      });
+    }
+  }
+
+  // 4. Education, Certifications, Projects & Categorized Skills Inventory
+  const educationEntries = [];
+  for (let i = 0; i < sections.education.length; i++) {
+    const line = sections.education[i];
+    if (bulletLineRx.test(line)) continue;
+    const hasDegreeCue =
+      /\b(?:bachelor|master|doctor|ph\.?d|associate|b\.s\.|b\.a\.|m\.s\.|m\.a\.|mba|university|college|institute|school)\b/i.test(
+        line
+      );
+    if (hasDegreeCue) {
+      const next = sections.education[i + 1];
+      if (
+        next &&
+        !bulletLineRx.test(next) &&
+        !/\b(?:bachelor|master|doctor|ph\.?d|associate|b\.s\.|b\.a\.|m\.s\.|mba)\b/i.test(next)
+      ) {
+        educationEntries.push(`${line} — ${next}`);
+        i += 1;
+      } else {
+        educationEntries.push(line);
+      }
+    }
+  }
+  if (educationEntries.length === 0 && sections.education.length > 0) {
+    educationEntries.push(...sections.education.slice(0, 3));
+  }
+
+  const allResumeCerts = CERTIFICATIONS_LIST.filter((cert) =>
+    cert.patterns.some((p) => p.test(resumeText))
+  ).map((c) => c.canonical);
+
+  const projectEntries = [];
+  let currentProj = null;
+  for (const line of sections.projects) {
+    const bm = line.match(bulletLineRx);
+    if (bm) {
+      if (!currentProj) {
+        currentProj = { name: 'Project Entry', bullets: [] };
+        projectEntries.push(currentProj);
+      }
+      currentProj.bullets.push(bm[1].trim());
+    } else {
+      currentProj = { name: line.replace(/\|.*$/, '').trim(), rawHeader: line, bullets: [] };
+      projectEntries.push(currentProj);
+    }
+  }
+
+  // Detect all taxonomy skills present anywhere in resume for the ATS Skills Inventory
+  const inventoryByCategory = {};
+  for (const sk of HARD_SKILL_TAXONOMY) {
+    const found = sk.aliases.some((a) => countRegexMatches(resumeText, buildTermRegex(a)) > 0);
+    if (found) {
+      if (!inventoryByCategory[sk.category]) inventoryByCategory[sk.category] = [];
+      inventoryByCategory[sk.category].push(sk.canonical);
+    }
+  }
+
+  const sectionBuckets = [
+    { key: 'header', label: 'Contact Header', heading: 'Top of Document', lineCount: sections.header.length, mapped: sections.header.length > 0 },
+    { key: 'summary', label: 'Summary / Profile', heading: detectedHeadings.summary || 'Not Found', lineCount: sections.summary.length, mapped: Boolean(detectedHeadings.summary) },
+    { key: 'experience', label: 'Work Experience', heading: detectedHeadings.experience || 'Not Found', lineCount: sections.experience.length, mapped: Boolean(detectedHeadings.experience) },
+    { key: 'projects', label: 'Projects', heading: detectedHeadings.projects || 'Not Found', lineCount: sections.projects.length, mapped: Boolean(detectedHeadings.projects) },
+    { key: 'education', label: 'Education', heading: detectedHeadings.education || 'Not Found', lineCount: sections.education.length, mapped: Boolean(detectedHeadings.education) },
+    { key: 'skills', label: 'Skills', heading: detectedHeadings.skills || 'Not Found', lineCount: sections.skills.length, mapped: Boolean(detectedHeadings.skills) },
+    { key: 'certifications', label: 'Certifications', heading: detectedHeadings.certifications || (allResumeCerts.length ? 'Inline Detected' : 'Not Found'), lineCount: sections.certifications.length, mapped: Boolean(detectedHeadings.certifications || allResumeCerts.length) }
+  ];
+
+  return {
+    identity: {
+      fullName: candidateName || 'Name Not Reliably Isolated',
+      headline: candidateHeadline || null,
+      email: emailMatch ? emailMatch[0] : null,
+      phone: phoneMatch ? phoneMatch[0] : null,
+      location: locationMatch ? locationMatch[1] || locationMatch[0] : null,
+      links: linkMatches.slice(0, 4),
+      sourceType: meta.sourceType || 'paste',
+      fileName: meta.fileName || 'Pasted Text',
+      pageCount: meta.pageCount || 1,
+      layoutHazards
+    },
+    workHistory: enrichedRoles,
+    chronologyAlerts,
+    educationEntries,
+    certificationsFound: allResumeCerts,
+    projectEntries,
+    skillsInventory: inventoryByCategory,
+    sectionBuckets,
+    unmappedHeadings,
+    unmappedLines: sections.other,
+    rawLines: resumeText.split(/\r?\n/)
+  };
+}
+
+/**
  * Primary ATS Evaluation Function
  */
 export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
@@ -570,7 +1049,7 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
   };
 
   const { requiredText, preferredText, allLines: jdLines } = splitJdPriorityZones(cleanJd);
-  const { sections, detectedHeadings, bullets } = parseResumeStructure(resumeText);
+  const { sections, detectedHeadings, unmappedHeadings, bullets } = parseResumeStructure(resumeText);
 
   const experienceAndProjectsText = [
     ...sections.experience,
@@ -596,12 +1075,16 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
     let reqCount = 0;
     let prefCount = 0;
     const jdFormsUsed = [];
+    const jdFormsLower = new Set();
 
     for (const { alias, rx } of aliasEntries) {
-      const c = countRegexMatches(cleanJd, rx);
+      const matches = cleanJd.match(rx);
+      const c = matches ? matches.length : 0;
       if (c > 0) {
         jdCount += c;
-        jdFormsUsed.push(alias);
+        const surfaceForm = matches[0].replace(/^[\s([,/|-]+/, '').trim() || alias;
+        jdFormsUsed.push(surfaceForm);
+        jdFormsLower.add(alias.toLowerCase());
         matchedAliasSet.add(alias.toLowerCase());
       }
       reqCount += countRegexMatches(requiredText, rx);
@@ -610,20 +1093,20 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
 
     if (jdCount === 0) continue;
 
-    // Also store canonical tokens so dynamic extractor doesn't duplicate sub-parts
     matchedAliasSet.add(skill.canonical.toLowerCase());
 
-    // Check resume for exact JD form vs synonym alias
     let resumeCount = 0;
     let exactFormMatched = false;
     const resumeFormsUsed = [];
 
     for (const { alias, rx } of aliasEntries) {
-      const rc = countRegexMatches(resumeText, rx);
+      const matches = resumeText.match(rx);
+      const rc = matches ? matches.length : 0;
       if (rc > 0) {
         resumeCount += rc;
-        resumeFormsUsed.push(alias);
-        if (jdFormsUsed.includes(alias)) {
+        const surfaceRes = matches[0].replace(/^[\s([,/|-]+/, '').trim() || alias;
+        resumeFormsUsed.push(surfaceRes);
+        if (jdFormsLower.has(alias.toLowerCase())) {
           exactFormMatched = true;
         }
       }
@@ -654,7 +1137,7 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
     });
   }
 
-  // Augment with Dynamic Domain Terms from the JD
+  // Augment with Dynamic Niche Technical Frameworks & Tools from the JD
   const dynamicSkills = extractDynamicDomainKeywords(cleanJd, matchedAliasSet, targetTitle);
   for (const dyn of dynamicSkills) {
     const rx = buildTermRegex(dyn.aliases[0]);
@@ -679,7 +1162,6 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
     });
   }
 
-  // Sort: Required first, then by JD frequency
   jdHardSkills.sort((a, b) => {
     if (a.priority !== b.priority) return a.priority === 'required' ? -1 : 1;
     return b.jdCount - a.jdCount;
@@ -705,17 +1187,39 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
   // =========================================================================
   const jdSoftSkills = [];
   for (const soft of SOFT_SKILLS_TAXONOMY) {
-    const rxs = soft.aliases.map((a) => buildTermRegex(a));
-    const jdCount = rxs.reduce((sum, rx) => sum + countRegexMatches(cleanJd, rx), 0);
+    const aliasEntries = soft.aliases.map((a) => ({ alias: a, rx: buildTermRegex(a) }));
+    const jdFormsUsed = [];
+    let jdCount = 0;
+    for (const { alias, rx } of aliasEntries) {
+      const c = countRegexMatches(cleanJd, rx);
+      if (c > 0) {
+        jdCount += c;
+        jdFormsUsed.push(alias);
+      }
+    }
     if (jdCount === 0) continue;
-    const resumeCount = rxs.reduce((sum, rx) => sum + countRegexMatches(resumeText, rx), 0);
+
+    const resumeFormsUsed = [];
+    let resumeCount = 0;
+    for (const { alias, rx } of aliasEntries) {
+      const rc = countRegexMatches(resumeText, rx);
+      if (rc > 0) {
+        resumeCount += rc;
+        resumeFormsUsed.push(alias);
+      }
+    }
 
     jdSoftSkills.push({
       canonical: soft.canonical,
       jdCount,
       resumeCount,
       matched: resumeCount > 0,
-      snippet: findContextSnippet(jdLines, rxs)
+      jdFormsUsed,
+      resumeFormsUsed,
+      snippet: findContextSnippet(
+        jdLines,
+        aliasEntries.map((e) => e.rx)
+      )
     });
   }
 
@@ -806,7 +1310,6 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
   }));
 
   const rawCosine = computeCosineSimilarity(resumeText, cleanJd);
-  // Typical well-tailored resume-to-JD TF-IDF cosine sits around 0.28–0.45
   const semanticPercent = Math.min(100, Math.round((rawCosine / 0.36) * 100));
 
   const roleAlignmentScore = Math.round(
@@ -819,11 +1322,10 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
   const parseChecks = [];
   let parsePoints = 100;
 
-  // Contact checks
   const hasEmail = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(resumeText);
   const hasPhone = /(?:\+?1[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)\d{3}[-.\s]?\d{4}/.test(resumeText);
   const hasProfileLink =
-    /(?:linkedin\.com\/in\/|github\.com\/|[a-z0-9-]+\.(?:io|dev|me|com)\b)/i.test(resumeText);
+    /(?:linkedin\.com\/in\/|github\.com\/|[a-z0-9-]+\.(?:io|dev|me|com|app)\b)/i.test(resumeText);
   const hasLocation =
     /\b(?:[A-Z][a-zA-Z.\s]{2,22},\s*(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC|Remote|USA|UK|Canada))\b/.test(
       resumeText.slice(0, 600)
@@ -863,7 +1365,6 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
     });
   }
 
-  // File & Layout Integrity checks
   if (meta.isScannedOrEmpty) {
     parsePoints -= 45;
     parseChecks.push({
@@ -917,7 +1418,6 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
     });
   }
 
-  // Standard Section Headings check
   const coreSections = ['experience', 'education', 'skills'];
   const missingCoreSections = coreSections.filter((s) => !detectedHeadings[s]);
   if (missingCoreSections.length === 0) {
@@ -937,7 +1437,6 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
     });
   }
 
-  // Date Formatting check
   if (dateAnalysis.rangeCount > 0 && dateAnalysis.isConsistentFormat) {
     parseChecks.push({
       id: 'dates',
@@ -971,7 +1470,6 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
     });
   }
 
-  // Word count / length check
   const wordCount = resumeText ? resumeText.split(/\s+/).filter(Boolean).length : 0;
   if (wordCount >= 325 && wordCount <= 920) {
     parseChecks.push({
@@ -1004,7 +1502,7 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
   // 5. MEASURABLE IMPACT & RECRUITER READABILITY (20% Weight)
   // =========================================================================
   const metricRx =
-    /(?:\b\d+(?:\.\d+)?%|\$\s?\d+(?:[.,]\d+)?[KMBkmb]?|\b\d+(?:\.\d+)?x\b|\b\d{1,3}(?:,\d{3})+\+?|\b\d+\+?\s*(?:ms|seconds|mins|minutes|hours|days|weeks|users|clients|customers|endpoints|servers|devices|engineers|analysts|tickets|alerts|incidents|pipelines|projects|datasets|models|requests|transactions|RPS|TB|GB)\b)/i;
+    /(?:\b\d+(?:\.\d+)?%|\$\s?\d+(?:[.,]\d+)?[KMBkmb]?|\b\d+(?:\.\d+)?x\b|\b\d{1,3}(?:,\d{3})+\+?|\b\d+\+?\s*(?:ms|seconds|mins|minutes|hours|days|weeks|users|clients|customers|endpoints|servers|devices|engineers|analysts|tickets|alerts|incidents|pipelines|projects|datasets|models|requests|transactions|events|clusters|nodes|RPS|QPS|TB|GB)\b)/i;
 
   const bulletAudits = bullets.map((b) => {
     const words = b.split(/\s+/).filter(Boolean);
@@ -1036,23 +1534,18 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
   const quantifiedRate = totalBullets > 0 ? quantifiedCount / totalBullets : 0;
   const strongVerbRate = totalBullets > 0 ? strongVerbCount / totalBullets : 0;
 
-  // First-person pronouns check ("I", "my", "me")
   const pronounCount = countRegexMatches(resumeText, /\b(?:I|my|me|myself)\b/g);
 
-  // Cliché buzzwords check
   const clichesFound = CLICHE_BUZZWORDS.filter((phrase) =>
     buildTermRegex(phrase).test(resumeText)
   );
 
-  // Keyword stuffing check (any matched hard skill repeated >= 8 times)
   const stuffedKeywords = jdHardSkills
     .filter((sk) => sk.resumeCount >= 8)
     .map((sk) => `${sk.canonical} (${sk.resumeCount}x)`);
 
-  // Target: >= 45% quantified bullets = 100% on quantification sub-metric
   const quantScore =
     totalBullets === 0 ? 20 : Math.min(100, Math.round((quantifiedRate / 0.45) * 100));
-  // Target: >= 75% strong action verbs = 100% on verb sub-metric
   const verbScore =
     totalBullets === 0
       ? 25
@@ -1072,7 +1565,7 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
   const impactScore = Math.round(quantScore * 0.45 + verbScore * 0.32 + hygieneScore * 0.23);
 
   // =========================================================================
-  // OVERALL WEIGHTED ATS SCORE & PLATFORM SIMULATIONS
+  // OVERALL WEIGHTED ATS SCORE & INTERACTIVE VENDOR BREAKDOWNS
   // =========================================================================
   const overallScore = Math.max(
     0,
@@ -1088,11 +1581,14 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
     )
   );
 
-  // Simulate how 3 major ATS parser generations view this submission
-  const exactSkillRatio =
-    jdHardSkills.length > 0
-      ? jdHardSkills.filter((s) => s.matchType === 'exact').length / jdHardSkills.length
-      : 0.75;
+  const exactHardCount = jdHardSkills.filter((s) => s.matchType === 'exact').length;
+  const synonymHardCount = jdHardSkills.filter((s) => s.matchType === 'synonym').length;
+  const matchedHardCount = jdHardSkills.filter((s) => s.matched).length;
+  const contextualHardCount = jdHardSkills.filter((s) => s.matched && s.inExperienceContext).length;
+  const reqSkills = jdHardSkills.filter((s) => s.priority === 'required');
+  const reqMatchedCount = reqSkills.filter((s) => s.matched).length;
+
+  const exactSkillRatio = jdHardSkills.length > 0 ? exactHardCount / jdHardSkills.length : 0.75;
 
   const legacyStrictScore = Math.max(
     5,
@@ -1134,8 +1630,198 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
     )
   );
 
+  // Detailed Per-Vendor Rule Explanations for Interactive Click-to-Inspect UI
+  const platforms = [
+    {
+      id: 'taleo-legacy',
+      name: 'Taleo / Legacy Strict ATS',
+      generation: '1st-Gen Exact Keyword & Linear Stream Parser',
+      score: legacyStrictScore,
+      note: 'Exact string matching, strict single-column & plain section parsing',
+      summary:
+        'Legacy enterprise filters rely on literal string matching (48% weight) and strict linear text geometry (37%) without synonym expansion.',
+      factors: [
+        {
+          status: exactSkillRatio >= 0.72 ? 'pass' : exactSkillRatio >= 0.48 ? 'warn' : 'fail',
+          impact: '48% weight',
+          label: `Literal Keyword Match (${exactHardCount}/${jdHardSkills.length} exact strings)`,
+          detail:
+            synonymHardCount > 0
+              ? `${synonymHardCount} skill(s) matched only via synonym/acronym (${jdHardSkills
+                  .filter((s) => s.matchType === 'synonym')
+                  .slice(0, 3)
+                  .map((s) => `${s.resumeFormsUsed[0]} vs. "${s.jdFormsUsed[0]}"`)
+                  .join('; ')}). Legacy boolean searches miss unexpanded aliases.`
+              : exactSkillRatio >= 0.72
+                ? 'Strong literal wording alignment with the job posting.'
+                : `${jdHardSkills.length - exactHardCount} JD keywords are missing verbatim from your text.`
+        },
+        {
+          status:
+            meta.headerFooterContactTrap || meta.textBoxesDetected > 0
+              ? 'fail'
+              : meta.multiColumnDetected || meta.tablesDetected > 0
+                ? 'warn'
+                : 'pass',
+          impact:
+            meta.headerFooterContactTrap
+              ? '-12 pt penalty'
+              : meta.multiColumnDetected || meta.tablesDetected > 0
+                ? '-10 pt penalty'
+                : '0 penalties',
+          label: 'Single-Column & Body-Level Stream Integrity',
+          detail: meta.headerFooterContactTrap
+            ? 'OOXML header/footer contact trap detected—Taleo drops header contact blocks.'
+            : meta.multiColumnDetected || meta.tablesDetected > 0
+              ? 'Tables or multi-column gutters risk interleaving adjacent lines during raw text extraction.'
+              : 'Clean linear top-to-bottom text order with zero table or header-trap penalties.'
+        },
+        {
+          status: missingCoreSections.length === 0 ? 'pass' : 'warn',
+          impact: missingCoreSections.length === 0 ? 'Full credit' : `-${missingCoreSections.length * 3} pts`,
+          label: 'Strict Section Dictionary Lookup',
+          detail:
+            missingCoreSections.length === 0
+              ? 'All core headers (Experience, Education, Skills) match standard ATS dictionary keys.'
+              : `Non-standard or missing headers (${missingCoreSections.join(', ')}) prevent clean field bucket mapping.`
+        },
+        {
+          status: titleMatchStatus === 'exact' ? 'pass' : titleMatchStatus === 'core_match' ? 'warn' : 'fail',
+          impact: '15% weight',
+          label: `Verbatim Job Title Query ("${targetTitle || 'Target Role'}")`,
+          detail:
+            titleMatchStatus === 'exact'
+              ? 'Exact target role title appears verbatim for recruiter title filters.'
+              : 'Recruiters filtering Taleo by exact requisition title may rank partial title matches lower.'
+        }
+      ]
+    },
+    {
+      id: 'workday-enterprise',
+      name: 'Workday / iCIMS Enterprise',
+      generation: 'Structured Field Extractor & Qualification Gate Engine',
+      score: enterpriseWorkdayScore,
+      note: 'Structured field extraction, tenure math, required qualification gates',
+      summary:
+        'Enterprise HCM platforms parse resumes into structured database records, computing total tenure from Month/Year spans and checking required qualification gates.',
+      factors: [
+        {
+          status:
+            reqSkills.length === 0 || reqMatchedCount / reqSkills.length >= 0.75
+              ? 'pass'
+              : reqMatchedCount / reqSkills.length >= 0.5
+                ? 'warn'
+                : 'fail',
+          impact: '40% weight',
+          label: `Required Skill Gate Coverage (${reqMatchedCount}/${reqSkills.length} required skills)`,
+          detail:
+            reqSkills.length - reqMatchedCount === 0
+              ? 'Every required technical qualification detected in the JD is represented on your resume.'
+              : `Missing ${reqSkills.length - reqMatchedCount} required qualification skill(s): ${reqSkills
+                  .filter((s) => !s.matched)
+                  .slice(0, 4)
+                  .map((s) => s.canonical)
+                  .join(', ')}.`
+        },
+        {
+          status:
+            dateAnalysis.isConsistentFormat && (yearsStatus === 'meets' || yearsStatus === 'not_specified')
+              ? 'pass'
+              : yearsStatus === 'gap'
+                ? 'fail'
+                : 'warn',
+          impact: '20% weight',
+          label: `Automated Tenure Math (${dateAnalysis.estimatedYears} yrs parsed${jdQuals.requiredYears ? ` vs. ${jdQuals.requiredYears}+ yrs req` : ''})`,
+          detail: dateAnalysis.hasYearOnlyDates
+            ? 'Year-only date ranges detected—Workday struggles to compute exact month duration without months (e.g. "May 2023 – Present").'
+            : yearsStatus === 'gap'
+              ? `Parsed timeline (${dateAnalysis.estimatedYears} yrs) falls short of the ${jdQuals.requiredYears}+ yr minimum threshold.`
+              : 'Consistent Month/Year employment dates allow accurate automatic tenure summation.'
+        },
+        {
+          status:
+            (degreeStatus === 'meets' || degreeStatus === 'not_specified') &&
+            certMatches.every((c) => c.matched)
+              ? 'pass'
+              : degreeStatus === 'missing'
+                ? 'fail'
+                : 'warn',
+          impact: 'Qualification gate',
+          label: 'Degree & Certification Screening Fields',
+          detail:
+            certMatches.some((c) => !c.matched)
+              ? `Unmatched certification(s) mentioned in posting: ${certMatches
+                  .filter((c) => !c.matched)
+                  .map((c) => c.canonical)
+                  .join(', ')}.`
+              : `Education parsed as "${resumeDegree.label}"${jdQuals.requiredDegree ? ` against "${jdQuals.requiredDegree.label}" requirement` : ''}.`
+        },
+        {
+          status: hasEmail && hasPhone && hasLocation ? 'pass' : !hasEmail || !hasPhone ? 'fail' : 'warn',
+          impact: '28% parse wt',
+          label: 'Candidate Profile Auto-Fill Fields',
+          detail:
+            hasEmail && hasPhone && hasLocation
+              ? 'Email, phone, and geographic location cleanly populate Workday application profile fields.'
+              : 'Missing phone, email, or City/State forces manual re-entry or incomplete candidate cards.'
+        }
+      ]
+    },
+    {
+      id: 'greenhouse-modern',
+      name: 'Greenhouse / Lever Modern',
+      generation: 'Taxonomy-Normalized & Recruiter Scorecard Platform',
+      score: modernGreenhouseScore,
+      note: 'Synonym normalization, contextual relevance, and impact-oriented review',
+      summary:
+        'Modern tech ATS suites normalize common technical aliases (e.g. K8s ↔ Kubernetes) and surface resumes directly for structured human scorecard review, rewarding quantified bullet impact.',
+      factors: [
+        {
+          status:
+            jdHardSkills.length === 0 || matchedHardCount / jdHardSkills.length >= 0.75
+              ? 'pass'
+              : matchedHardCount / jdHardSkills.length >= 0.5
+                ? 'warn'
+                : 'fail',
+          impact: '34% weight',
+          label: `Synonym-Aware Skill Coverage (${matchedHardCount}/${jdHardSkills.length} concepts matched)`,
+          detail:
+            synonymHardCount > 0
+              ? `Credits ${synonymHardCount} synonym/alias match(es) alongside ${exactHardCount} exact matches.`
+              : 'Evaluates full domain concept coverage across aliases and canonical skills.'
+        },
+        {
+          status:
+            matchedHardCount === 0 || contextualHardCount / matchedHardCount >= 0.65 ? 'pass' : 'warn',
+          impact: 'Context signal',
+          label: `Skills Proven in Experience (${contextualHardCount}/${matchedHardCount} matched skills in bullets)`,
+          detail:
+            contextualHardCount < matchedHardCount
+              ? `${matchedHardCount - contextualHardCount} matched skill(s) appear only in your Skills list—weaving them into Experience bullets strengthens hiring-manager review.`
+              : 'Matched skills are backed by concrete Experience or Project bullet evidence.'
+        },
+        {
+          status: quantifiedRate >= 0.45 && weakOpenerBullets.length === 0 ? 'pass' : quantifiedRate >= 0.25 ? 'warn' : 'fail',
+          impact: '26% weight',
+          label: `Recruiter Readability & Quantified Impact (${Math.round(quantifiedRate * 100)}% quantified)`,
+          detail:
+            quantifiedRate >= 0.45
+              ? `Meets the 45%+ quantified achievement benchmark (${quantifiedCount}/${totalBullets} bullets) with ${Math.round(strongVerbRate * 100)}% strong action verbs.`
+              : `Only ${quantifiedCount} of ${totalBullets} bullets contain concrete metrics (%, $, latency, volume)—key differentiator in Greenhouse scorecards.`
+        },
+        {
+          status: semanticPercent >= 70 ? 'pass' : semanticPercent >= 48 ? 'warn' : 'fail',
+          impact: '22% role fit wt',
+          label: `Contextual Vocabulary Similarity (${semanticPercent}% TF-IDF fit)`,
+          detail:
+            'Measures overall domain terminology overlap between your achievement prose and the job description.'
+        }
+      ]
+    }
+  ];
+
   // =========================================================================
-  // PRIORITIZED ACTIONABLE RECOMMENDATIONS (WITH ESTIMATED POINT GAINS)
+  // PRIORITIZED ACTIONABLE RECOMMENDATIONS
   // =========================================================================
   const missingRequired = jdHardSkills.filter((s) => !s.matched && s.priority === 'required');
   const missingPreferred = jdHardSkills.filter((s) => !s.matched && s.priority === 'preferred');
@@ -1147,7 +1833,7 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
     const topMissing = missingRequired.slice(0, 5).map((s) => s.canonical);
     const potentialGain = Math.min(
       22,
-      Math.max(3, Math.round(((100 - hardSkillsScore) * 0.35) * 0.75))
+      Math.max(3, Math.round((100 - hardSkillsScore) * 0.35 * 0.75))
     );
     recommendations.push({
       priority: 'high',
@@ -1263,6 +1949,17 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
     };
   }
 
+  // Build "What the ATS Sees" structured entity profile
+  const parsedProfile = buildStructuredAtsProfile({
+    resumeText,
+    meta,
+    sections,
+    detectedHeadings,
+    unmappedHeadings,
+    jdHardSkills,
+    metricRx
+  });
+
   return {
     computedInMs: Math.max(1, Math.round(performance.now() - startTime)),
     overallScore,
@@ -1274,13 +1971,15 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
       hardSkills: {
         score: hardSkillsScore,
         weight: 35,
+        targetSectionId: 'panelKeywordMatrix',
         label: 'Hard Skills & Keywords',
-        matchedCount: jdHardSkills.filter((s) => s.matched).length,
+        matchedCount: matchedHardCount,
         totalCount: jdHardSkills.length
       },
       parseability: {
         score: parseabilityScore,
         weight: 20,
+        targetSectionId: 'panelParseability',
         label: 'ATS Parseability & Structure',
         passCount: parseChecks.filter((c) => c.status === 'pass').length,
         totalCount: parseChecks.length
@@ -1288,6 +1987,7 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
       impact: {
         score: impactScore,
         weight: 20,
+        targetSectionId: 'panelImpactAudit',
         label: 'Measurable Impact & Style',
         quantifiedCount,
         totalBullets
@@ -1295,6 +1995,7 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
       roleAlignment: {
         score: roleAlignmentScore,
         weight: 15,
+        targetSectionId: 'panelQualifications',
         label: 'Role & Qualification Fit',
         titleMatchStatus,
         semanticPercent
@@ -1302,28 +2003,13 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
       softSkills: {
         score: softSkillsScore,
         weight: 10,
+        targetSectionId: 'softSkillsFooter',
         label: 'Soft Skills & Competencies',
         matchedCount: jdSoftSkills.filter((s) => s.matched).length,
         totalCount: jdSoftSkills.length
       }
     },
-    platforms: [
-      {
-        name: 'Taleo / Legacy Strict ATS',
-        score: legacyStrictScore,
-        note: 'Exact string matching, strict single-column & plain section parsing'
-      },
-      {
-        name: 'Workday / iCIMS Enterprise',
-        score: enterpriseWorkdayScore,
-        note: 'Structured field extraction, tenure math, required qualification gates'
-      },
-      {
-        name: 'Greenhouse / Lever Modern',
-        score: modernGreenhouseScore,
-        note: 'Synonym normalization, contextual relevance, and impact-oriented review'
-      }
-    ],
+    platforms,
     keywords: {
       hard: jdHardSkills,
       soft: jdSoftSkills,
@@ -1362,6 +2048,7 @@ export function evaluateAtsMatch(resumeTextRaw, jdTextRaw, fileMeta = null) {
       clichesFound,
       stuffedKeywords
     },
+    parsedProfile,
     recommendations
   };
 }
