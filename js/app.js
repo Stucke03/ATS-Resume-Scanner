@@ -18,6 +18,9 @@ import {
 const HISTORY_STORAGE_KEY = 'ats_resume_scanner_history_v1';
 const DRAFT_STORAGE_KEY = 'ats_resume_scanner_active_draft_v1';
 const THEME_STORAGE_KEY = 'ats_resume_scanner_theme_v1';
+const SAVED_RESUMES_KEY = 'ats_resume_scanner_saved_resumes_v1';
+const SAVED_JDS_KEY = 'ats_resume_scanner_saved_jds_v1';
+const MAX_SAVED_DOCS = 5;
 const GAUGE_CIRCUMFERENCE = 2 * Math.PI * 58; // r = 58 -> 364.4247
 
 const PASSIVE_LINE_HIGHLIGHT_RX =
@@ -81,6 +84,13 @@ const els = {
   clearJdFileBtn: document.getElementById('clearJdFileBtn'),
   jdTextarea: document.getElementById('jdTextarea'),
   jdWordMeta: document.getElementById('jdWordMeta'),
+
+  savedResumesCount: document.getElementById('savedResumesCount'),
+  saveCurrentResumeBtn: document.getElementById('saveCurrentResumeBtn'),
+  savedResumesList: document.getElementById('savedResumesList'),
+  savedJdsCount: document.getElementById('savedJdsCount'),
+  saveCurrentJdBtn: document.getElementById('saveCurrentJdBtn'),
+  savedJdsList: document.getElementById('savedJdsList'),
 
   resetAllBtn: document.getElementById('resetAllBtn'),
   analyzeBtn: document.getElementById('analyzeBtn'),
@@ -579,6 +589,186 @@ function syncEditorBackdropScroll() {
 }
 
 /* ==========================================================================
+   Saved Recent Resumes & Job Listings (Past 5 Each in localStorage)
+   ========================================================================== */
+function getSavedDocsConfig(type) {
+  if (type === 'resume') {
+    return {
+      key: SAVED_RESUMES_KEY,
+      countEl: els.savedResumesCount,
+      listEl: els.savedResumesList,
+      textareaEl: els.resumeTextarea,
+      pillEl: els.resumeFilePill,
+      pillNameEl: els.resumeFilePillName,
+      noun: 'resume',
+      emptyHint: 'Uploaded files & scanned resumes are saved here automatically (up to 5).'
+    };
+  }
+  return {
+    key: SAVED_JDS_KEY,
+    countEl: els.savedJdsCount,
+    listEl: els.savedJdsList,
+    textareaEl: els.jdTextarea,
+    pillEl: els.jdFilePill,
+    pillNameEl: els.jdFilePillName,
+    noun: 'job listing',
+    emptyHint: 'Uploaded files & scanned postings are saved here automatically (up to 5).'
+  };
+}
+
+function loadSavedDocs(type) {
+  const { key } = getSavedDocsConfig(type);
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, MAX_SAVED_DOCS) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSavedDocs(type, entries) {
+  const { key } = getSavedDocsConfig(type);
+  const trimmed = entries.slice(0, MAX_SAVED_DOCS);
+  try {
+    localStorage.setItem(key, JSON.stringify(trimmed));
+  } catch {
+    // Ignore private-browsing / quota errors
+  }
+  return trimmed;
+}
+
+function deriveSavedDocLabel(type, text, fileMeta, labelHint = '') {
+  if (fileMeta && fileMeta.fileName) {
+    return String(fileMeta.fileName).trim();
+  }
+  if (labelHint && labelHint.trim()) {
+    return labelHint.trim().slice(0, 60);
+  }
+  const firstLine = (text || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[\s•*\-#]+/, '').trim())
+    .find((line) => line.length >= 2);
+  if (firstLine) {
+    return firstLine.length > 44 ? `${firstLine.slice(0, 41).trimEnd()}…` : firstLine;
+  }
+  return type === 'resume' ? 'Saved Resume' : 'Saved Job Listing';
+}
+
+function saveDocToLibrary(type, rawText, fileMeta = null, options = {}) {
+  const { label = '', notifyToast = false } = options;
+  const text = (rawText || '').trim();
+  if (!text) return;
+
+  const { noun } = getSavedDocsConfig(type);
+  const docLabel = deriveSavedDocLabel(type, text, fileMeta, label);
+  const signature = `${(fileMeta && fileMeta.fileName) || ''}|${text.slice(0, 120)}|${text.length}`;
+
+  const existing = loadSavedDocs(type).filter((item) => item.signature !== signature);
+  const entry = {
+    id: `${type}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    signature,
+    label: docLabel,
+    wordCount: countWords(text),
+    fileMeta: fileMeta ? { ...fileMeta } : null,
+    text,
+    savedAt: new Date().toISOString()
+  };
+
+  existing.unshift(entry);
+  writeSavedDocs(type, existing);
+  renderSavedDocsList(type);
+  if (notifyToast) {
+    showToast(`Saved ${noun}: "${docLabel}"`);
+  }
+}
+
+function renderSavedDocsList(type) {
+  const cfg = getSavedDocsConfig(type);
+  const entries = loadSavedDocs(type);
+  cfg.countEl.textContent = `(${entries.length}/${MAX_SAVED_DOCS})`;
+
+  if (entries.length === 0) {
+    cfg.listEl.innerHTML = `<span class="saved-docs-empty">${escapeHtml(cfg.emptyHint)}</span>`;
+    return;
+  }
+
+  cfg.listEl.innerHTML = entries
+    .map((item) => {
+      const extTag =
+        item.fileMeta && item.fileMeta.sourceType && item.fileMeta.sourceType !== 'paste'
+          ? item.fileMeta.sourceType.toUpperCase()
+          : `${item.wordCount || countWords(item.text)}w`;
+      const dateTip = item.savedAt
+        ? new Date(item.savedAt).toLocaleString(undefined, {
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit'
+          })
+        : '';
+      const titleText = `${item.label} (${item.wordCount || countWords(item.text)} words${dateTip ? ` · Saved ${dateTip}` : ''})`;
+      return `
+        <div class="saved-doc-chip">
+          <button
+            type="button"
+            class="saved-doc-load"
+            data-load-saved-id="${escapeHtml(item.id)}"
+            title="${escapeHtml(titleText)}"
+          >
+            <span class="saved-doc-name">${escapeHtml(item.label)}</span>
+            <span class="saved-doc-tag tabular">${escapeHtml(extTag)}</span>
+          </button>
+          <button
+            type="button"
+            class="saved-doc-remove"
+            data-remove-saved-id="${escapeHtml(item.id)}"
+            aria-label="Remove ${escapeHtml(item.label)} from saved ${escapeHtml(cfg.noun)}s"
+            title="Remove"
+          >
+            ✕
+          </button>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function loadSavedDocIntoPane(type, entry) {
+  const cfg = getSavedDocsConfig(type);
+  cfg.textareaEl.value = entry.text || '';
+
+  if (type === 'resume') {
+    state.resumeFileMeta = entry.fileMeta ? { ...entry.fileMeta } : null;
+  } else {
+    state.jdFileMeta = entry.fileMeta ? { ...entry.fileMeta } : null;
+  }
+
+  if (entry.fileMeta && entry.fileMeta.fileName) {
+    const ext = (entry.fileMeta.sourceType || 'file').toUpperCase();
+    const size = entry.fileMeta.fileSizeKB != null ? ` · ${entry.fileMeta.fileSizeKB} KB` : '';
+    cfg.pillNameEl.textContent = `${entry.fileMeta.fileName} (${ext}${size})`;
+    cfg.pillEl.hidden = false;
+  } else {
+    cfg.pillEl.hidden = true;
+  }
+
+  updateWordCounters();
+  updateCollapsedSummaryText();
+  scheduleDraftSave();
+  setBanner('');
+  showToast(`Loaded ${cfg.noun}: "${entry.label}"`);
+}
+
+function removeSavedDoc(type, id) {
+  const cfg = getSavedDocsConfig(type);
+  const next = loadSavedDocs(type).filter((item) => item.id !== id);
+  writeSavedDocs(type, next);
+  renderSavedDocsList(type);
+  showToast(`Removed saved ${cfg.noun}`);
+}
+
+/* ==========================================================================
    File Upload & Drag-and-Drop Wiring
    ========================================================================== */
 async function handleDocumentUpload(file, target) {
@@ -599,10 +789,11 @@ async function handleDocumentUpload(file, target) {
       els.jdFilePill.hidden = false;
     }
 
+    saveDocToLibrary(target, parsed.text, parsed.meta, { notifyToast: false });
     updateWordCounters();
     scheduleDraftSave();
     setBanner('');
-    showToast(`Loaded ${file.name}`);
+    showToast(`Loaded & saved ${file.name}`);
   } catch (err) {
     setBanner(err.message || 'Unable to parse uploaded document.', true);
   }
@@ -1422,6 +1613,12 @@ function runFreshScan({ saveAutoHistory = true, scrollIntoView = true, collapseI
 
   if (saveAutoHistory) {
     saveScanToHistory(report, resumeText, jdText, false);
+    saveDocToLibrary('resume', resumeText, state.resumeFileMeta, { notifyToast: false });
+    const jdLabelHint =
+      !state.jdFileMeta && report.targetTitle && report.targetTitle !== 'Target Role'
+        ? report.targetTitle
+        : '';
+    saveDocToLibrary('jd', jdText, state.jdFileMeta, { label: jdLabelHint, notifyToast: false });
   }
 
   if (scrollIntoView) {
@@ -2102,6 +2299,47 @@ function init() {
     }
   });
 
+  // Saved Recent Resumes & Job Listings (past 5 each)
+  els.saveCurrentResumeBtn.addEventListener('click', () => {
+    const text = els.resumeTextarea.value.trim();
+    if (!text) {
+      showToast('Paste or upload a resume first before saving.');
+      return;
+    }
+    saveDocToLibrary('resume', text, state.resumeFileMeta, { notifyToast: true });
+  });
+
+  els.saveCurrentJdBtn.addEventListener('click', () => {
+    const text = els.jdTextarea.value.trim();
+    if (!text) {
+      showToast('Paste or upload a job listing first before saving.');
+      return;
+    }
+    const labelHint =
+      !state.jdFileMeta && state.currentReport && state.currentReport.targetTitle !== 'Target Role'
+        ? state.currentReport.targetTitle
+        : '';
+    saveDocToLibrary('jd', text, state.jdFileMeta, { label: labelHint, notifyToast: true });
+  });
+
+  const handleSavedListClick = (type, e) => {
+    const removeBtn = e.target.closest('[data-remove-saved-id]');
+    if (removeBtn) {
+      removeSavedDoc(type, removeBtn.dataset.removeSavedId);
+      return;
+    }
+    const loadBtn = e.target.closest('[data-load-saved-id]');
+    if (loadBtn) {
+      const entry = loadSavedDocs(type).find((item) => item.id === loadBtn.dataset.loadSavedId);
+      if (entry) loadSavedDocIntoPane(type, entry);
+    }
+  };
+
+  els.savedResumesList.addEventListener('click', (e) => handleSavedListClick('resume', e));
+  els.savedJdsList.addEventListener('click', (e) => handleSavedListClick('jd', e));
+
+  renderSavedDocsList('resume');
+  renderSavedDocsList('jd');
   renderHistoryDrawerList();
   updateWordCounters();
   tryRestoreSavedDraft();

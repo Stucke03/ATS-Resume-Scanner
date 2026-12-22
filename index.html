@@ -172,6 +172,16 @@
                 </button>
               </div>
 
+              <div class="saved-docs-bar" id="savedResumesBar" aria-label="Saved resumes">
+                <div class="saved-docs-head">
+                  <span class="saved-docs-label tabular">Saved Resumes <span id="savedResumesCount">(0/5)</span></span>
+                  <button type="button" class="saved-docs-save-btn" id="saveCurrentResumeBtn" title="Save current resume text to quick recall (keeps latest 5)">
+                    + Save current
+                  </button>
+                </div>
+                <div class="saved-docs-list" id="savedResumesList"></div>
+              </div>
+
               <textarea
                 id="resumeTextarea"
                 class="doc-textarea"
@@ -214,6 +224,16 @@
                 <button type="button" class="file-pill-clear" id="clearJdFileBtn" aria-label="Detach uploaded job posting file">
                   Clear file
                 </button>
+              </div>
+
+              <div class="saved-docs-bar" id="savedJdsBar" aria-label="Saved job listings">
+                <div class="saved-docs-head">
+                  <span class="saved-docs-label tabular">Saved Job Listings <span id="savedJdsCount">(0/5)</span></span>
+                  <button type="button" class="saved-docs-save-btn" id="saveCurrentJdBtn" title="Save current job listing to quick recall (keeps latest 5)">
+                    + Save current
+                  </button>
+                </div>
+                <div class="saved-docs-list" id="savedJdsList"></div>
               </div>
 
               <textarea
